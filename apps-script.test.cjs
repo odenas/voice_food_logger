@@ -79,6 +79,24 @@ test('structured generation retries only the model call and stores one result', 
   assert.equal(tables.Logs.length, 4);
 });
 
+test('compact Gemini schema leaves subtype, ingredient groups and event limit to the backend', () => {
+  const {context, post, tables} = setup();
+  const events = context.extractionSchema().properties.events;
+  assert.equal(events.maxItems, undefined);
+  assert.equal(events.minItems, 1);
+  const props = events.items.properties;
+  assert.deepEqual(structuredClone(props.subcategory), {type: 'string'});
+  assert.deepEqual(structuredClone(props.items.items.properties.groups.items), {type: 'string'});
+  const invalidGroup = fixture('sandwich');
+  invalidGroup.events[0].items[0].groups = ['unrecognized'];
+  const dinner = fixture('dinner').events[0];
+  for (const invalid of [invalidGroup, {events: [{...dinner, subcategory: 'walking'}]}, {events: Array(33).fill(dinner)}]) {
+    context.callGemini = () => invalid;
+    assert.equal(post(multi).status, 'parse_failed');
+    assert.equal(tables.Logs.length, 1);
+  }
+});
+
 test('rate limits honor Retry-After within budget and never sleep past it', () => {
   const brief = service([429,200], event, {'retry-after':'3'});
   assert.equal(brief.post().success, true);
@@ -208,7 +226,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.1.0',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.1.1',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };

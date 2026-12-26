@@ -1,4 +1,4 @@
-const PARSER_VERSION = '2.1.0';
+const PARSER_VERSION = '2.1.1';
 const EVENT_SCHEMA_VERSION = 2;
 const SUBTYPES = {
   food: ['breakfast', 'lunch', 'dinner', 'snack', 'other'],
@@ -23,10 +23,10 @@ function extractionSchema() {
   const quantity = object({value: {type:'number'}, unit: string, approximate: {type:'boolean'}, scaleMax: {type:'number'}}, ['value','unit']);
   const optionalQuantity = {...quantity, type: ['object','null']};
   const ingredient = object({name: string, source: choice(['reported','inferred']), quantity: optionalQuantity,
-    groups: {type:'array', items:choice(FOOD_GROUPS)}});
+    groups: {type:'array', items:string}});
   const event = object({
     occasion: {type:'integer', minimum:1}, category: choice(Object.keys(SUBTYPES)),
-    subcategory: choice([...new Set(Object.values(SUBTYPES).flat())]), details: string,
+    subcategory: string, details: string,
     date: {type:'string', format:'date'}, time: {...nullableString, description:'Local HH:mm:ss or null for broad or uncertain periods'},
     timeSource: choice(['explicit','relative','default']),
     precision: choice(['second','minute','hour','approximate','part_of_day','date_only','unknown']),
@@ -35,7 +35,7 @@ function extractionSchema() {
     duration: quantity, intensity: choice(['light','moderate','vigorous','unknown']),
     bedtime: {type:'string', format:'date-time'}, wakeTime: {type:'string', format:'date-time'}
   }, ['occasion','category','subcategory','details','date','time','timeSource','precision','quantity']);
-  return object({events: {type:'array', minItems:1, maxItems:32, items:event}});
+  return object({events: {type:'array', minItems:1, items:event}});
 }
 
 function extractionPrompt(data) {
