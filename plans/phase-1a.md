@@ -14,7 +14,7 @@ Goal: evolve the phone and Apps Script independently without breaking the two-bu
 
 - Android: `MainActivity.kt` retains the pending request for retries. `SheetsService.kt` creates the v2 envelope and checks the response ID, success, message and single event before the UI clears the transcript. The user still sees the category and event time.
 - Backend: `apps-script/Code.js` preserves the six original `Logs` columns and adds `Log ID` in G. `Submissions` stores Log ID, Logged At, Time Zone, Verbatim Text, Status and Result. A request moves from `pending` to `prepared` to `processed`; `parse_failed` can be retried. The handler checks for an existing event before appending and replays completed results. Legacy clients still receive text. Parser provenance and multi-event extraction are deferred to 1B.
-- Verified: Android debug build and local tests, Node contract tests, and an owner-run staging editor test with Gemini and Sheets. The editor calls `doPost` directly; it does not test web deployment, redirects or the Android HTTP client. Production rollout and end-to-end verification remain pending.
+- Verified: Android debug build and local tests, Node contract tests, and an owner-run staging editor test with Gemini and Sheets. The editor calls `doPost` directly; it does not test web deployment, redirects or the Android HTTP client. Production rollout completed: Apps Script version 9 replaced version 8 at the existing endpoint. The owner verified the legacy client first, then confirmed end-to-end logging from the updated Android client. PR #1 merged into `main` at `c12d31f`.
 
 ## Acceptance and rollout
 
