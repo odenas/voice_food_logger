@@ -143,7 +143,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.0.3',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.0.4',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };
@@ -255,13 +255,37 @@ test('sleep and weight accept missing timePhrase but still validate event times'
   assert.equal(tables.Submissions.length, 2);
 });
 
+test('a broad morning observation never saves a guessed medication clock', () => {
+  for (const time of [undefined, null, '', 'null', 'morning', '08:00:00']) {
+    const {post, context, tables} = setup();
+    const data = {...multi, rawText: 'I skipped medication A this morning. An hour ago I took 5 mg of medication B.'};
+    const parsed = fixture('medication');
+    if (time === undefined) delete parsed.events[0].time;
+    else parsed.events[0].time = time;
+    context.callGemini = () => parsed;
+    const result = post(data);
+    assert.equal(result.success, true);
+    const [skipped, taken] = result.events;
+    assert.equal(skipped.action, 'skipped');
+    assert.equal(skipped.time, null);
+    assert.equal(skipped.precision, 'part_of_day');
+    assert.equal(skipped.timePhrase, 'this morning');
+    assert.equal(taken.time, '13:00:00');
+    assert.equal(tables.Logs[1][1], '');
+    assert.equal(tables.Logs[2][1], '13:00:00');
+    assert.deepEqual(post(data), result);
+    assert.equal(tables.Logs.length, 3);
+  }
+});
+
 test('multi-event warnings identify the rejected field without revealing model data and retry safely', () => {
   const {post, tables, context} = setup();
   const warnings = [];
   context.console = {warn: message => warnings.push(message)};
   for (const [patch, field] of [
     [{action:'private'}, 'action'], [{substance:null}, 'substance'], [{quantity:{value:5}}, 'quantity.unit'],
-    [{timePhrase:42}, 'timePhrase'], [{time:'25:00:00'}, 'time'], [{privateName:true}, 'unexpected field']
+    [{timePhrase:42}, 'timePhrase'], [{time:'25:00:00'}, 'invalid clock format'],
+    [{time:null}, 'missing clock for stated precision'], [{precision:'part_of_day',time:{}}, 'non-clock time type'], [{privateName:true}, 'unexpected field']
   ]) {
     const parsed = fixture('medication');
     Object.assign(parsed.events[1], patch);

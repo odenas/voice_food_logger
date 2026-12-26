@@ -1,4 +1,4 @@
-const PARSER_VERSION = '2.0.3';
+const PARSER_VERSION = '2.0.4';
 const EVENT_SCHEMA_VERSION = 2;
 const SUBTYPES = {
   food: ['breakfast', 'lunch', 'dinner', 'snack', 'other'],
@@ -21,7 +21,7 @@ Reference: ${data.loggedAt} in ${data.timeZone}. Return only JSON {"events":[...
 Each event requires occasion (integer starting at 1), category, subcategory, details (short text), date (YYYY-MM-DD), time (HH:mm:ss or null), timeSource, precision and quantity.
 Allowed categories and subcategories: ${JSON.stringify(SUBTYPES)}. Use general note for plans or unclassifiable observations.
 Reuse occasion for explicitly related events only. One meal is one food event. Separate drinks, substances, activities and distinct ratings into their own events. Share the governing time phrase, not unrelated times. Example: oatmeal, coffee and 4 g creatine together = three events, one occasion.
-Use timeSource explicit or relative. Optionally copy a verbatim timePhrase from speech; omit it if unclear. Resolve in the reference zone. Precision: second, minute, hour, approximate, part_of_day, date_only or unknown. Pad lesser units with zeros. Date-only, broad periods and unresolved AM/PM require null time; yesterday's dinner has no clock. Only when no time reference exists use timeSource default, precision second and the local reference date and time.
+Use timeSource explicit or relative. Optionally copy a verbatim timePhrase from speech; omit it if unclear. Resolve in the reference zone. Precision: second, minute, hour, approximate, part_of_day, date_only or unknown. Pad lesser units with zeros. Date-only, broad periods and unresolved AM/PM require null time; yesterday's dinner has no clock. For "this morning" alone use {"time":null,"timeSource":"relative","precision":"part_of_day","timePhrase":"this morning"}. Never invent a clock or borrow one from a different event. Only when no time reference exists use timeSource default, precision second and the local reference date and time.
 Quantity is null unless stated, otherwise {"value":number,"unit":"original unit"} with optional approximate:true or scaleMax for explicit ratings (unit score). Never infer amounts, servings, doses, intensity or nutrition. Omit unknown optional fields.
 Food: items is an array of {name,source,quantity,groups}. Allowed groups: ${FOOD_GROUPS.join(', ')}. [] means unknown. Use source reported for stated ingredients. Infer only strongly implied generic ingredients, source inferred, quantity null. For a composite dish, keep the whole dish name in details and split the named ingredients into separate items in that same event. Never use the whole dish as the only item when components are named. Never count both the dish and its parts. If only a meal is reported (e.g. "I had dinner yesterday"), omit items. Do not invent ingredients or treat that meal as skipped.
 Example food fields for "a ham and cheese sandwich": {"details":"Ham and cheese sandwich","items":[{"name":"ham","source":"reported","quantity":null,"groups":["processed_meat"]},{"name":"cheese","source":"reported","quantity":null,"groups":["dairy"]},{"name":"bread","source":"inferred","quantity":null,"groups":[]}]}.
@@ -64,7 +64,12 @@ function normalizeEvent(event, data, index) {
   ensure(['explicit','relative','default'].includes(timeSource), 'timeSource');
   const noClock = ['date_only','part_of_day','unknown'].includes(precision);
   ensure(noClock || ['second','minute','hour','approximate'].includes(precision), 'precision');
-  ensure(noClock ? time === null : typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time), 'time');
+  if (noClock) {
+    ensure(time == null || typeof time === 'string', 'non-clock time type');
+  } else {
+    ensure(typeof time === 'string' && time.trim(), 'missing clock for stated precision');
+    ensure(/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time), 'invalid clock format');
+  }
   ensure(typeof date === 'string', 'date');
   try {
     calendarDay(date + ' 00:00:00');
@@ -93,7 +98,7 @@ function normalizeEvent(event, data, index) {
       if (item.source === 'inferred') ensure(item.quantity === null, 'inferred item quantity');
     }
   }
-  const normalized = {...event, eventId: `${data.logId}:e${index + 1}`, occasionId: `${data.logId}:o${occasion}`};
+  const normalized = {...event, time: noClock ? null : time, eventId: `${data.logId}:e${index + 1}`, occasionId: `${data.logId}:o${occasion}`};
   if (emptyItems) delete normalized.items;
   if (!nonempty(event.timePhrase)) delete normalized.timePhrase;
   if (event.intensity !== undefined) ensure(category === 'exercise' && ['light','moderate','vigorous','unknown'].includes(event.intensity), 'intensity');
