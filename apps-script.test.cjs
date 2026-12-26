@@ -143,7 +143,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.0.1',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.0.2',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };
@@ -231,13 +231,37 @@ test('inference stays separate; invalid second event rejects the whole batch', (
   assert.equal(tables.Logs[1][16], 'processed_meat, dairy');
 });
 
+test('sleep and weight accept missing timePhrase but still validate event times', () => {
+  const {post, context, tables} = setup();
+  const parsed = fixture('sleep-weight');
+  const sleep = parsed.events[0];
+  context.callGemini = () => parsed;
+  for (const patch of [{date:'2026-02-30'}, {time:null}, {timeSource:null}, {precision:null}]) {
+    parsed.events[0] = {...sleep, ...patch};
+    assert.equal(post(multi).status, 'parse_failed');
+    assert.equal(tables.Logs.length, 1);
+  }
+  for (const timePhrase of [null, '', '  ']) {
+    assert.equal(context.normalizeEvent({...sleep, timePhrase}, multi, 0).timePhrase, undefined);
+  }
+  parsed.events[0] = sleep;
+  const result = post(multi);
+  assert.equal(result.success, true);
+  assert.equal(result.events[0].timeInBedMin, 450);
+  assert.equal(result.events[0].timePhrase, undefined);
+  assert.equal(result.events[1].timePhrase, '7 AM today');
+  assert.deepEqual(post(multi), result);
+  assert.equal(tables.Logs.length, 3);
+  assert.equal(tables.Submissions.length, 2);
+});
+
 test('multi-event warnings identify the rejected field without revealing model data and retry safely', () => {
   const {post, tables, context} = setup();
   const warnings = [];
   context.console = {warn: message => warnings.push(message)};
   for (const [patch, field] of [
     [{action:'private'}, 'action'], [{substance:null}, 'substance'], [{quantity:{value:5}}, 'quantity.unit'],
-    [{timePhrase:''}, 'timePhrase'], [{time:'25:00:00'}, 'time'], [{privateName:true}, 'unexpected field']
+    [{timePhrase:42}, 'timePhrase'], [{time:'25:00:00'}, 'time'], [{privateName:true}, 'unexpected field']
   ]) {
     const parsed = fixture('medication');
     Object.assign(parsed.events[1], patch);

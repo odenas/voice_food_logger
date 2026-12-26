@@ -1,0 +1,14 @@
+{
+  "events": [
+    {
+      "occasion": 1, "category": "sleep", "subcategory": "night", "details": "Time in bed overnight",
+      "date": "2026-01-02", "time": "06:30:00", "timeSource": "explicit", "precision": "minute",
+      "bedtime": "2026-01-01T23:00:00-08:00", "wakeTime": "2026-01-02T06:30:00-08:00", "quantity": null
+    },
+    {
+      "occasion": 2, "category": "weight", "subcategory": "body_weight", "details": "Weighed 150 pounds",
+      "date": "2026-01-02", "time": "07:00:00", "timeSource": "explicit", "precision": "hour",
+      "timePhrase": "7 AM today", "quantity": {"value": 150, "unit": "pounds"}
+    }
+  ]
+}
