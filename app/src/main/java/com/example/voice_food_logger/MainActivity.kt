@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -77,6 +80,7 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
         val text = pending?.let { Json.decodeFromString<LogRequest>(it).rawText }.orEmpty()
         mutableStateOf(Transcript(completed = text))
     }
+    var confirmation by rememberSaveable { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
     val isRecordingActive = transcript.recording
     val fullDisplay = transcript.text.ifEmpty {
@@ -136,6 +140,7 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
     }
 
     fun startRecording() {
+        confirmation = ""
         pending = null
         transcript = Transcript(recording = true)
         speechRecognizer.startListening(speechIntent)
@@ -157,9 +162,9 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
             verticalArrangement = Arrangement.Center
         ) {
             Text(
-                text = fullDisplay,
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(bottom = 32.dp)
+                text = confirmation.ifEmpty { fullDisplay },
+                style = if (confirmation.isEmpty()) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(bottom = 32.dp).heightIn(max = 180.dp).verticalScroll(rememberScrollState())
             )
 
             if (isRecordingActive) {
@@ -205,7 +210,11 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
                     sheetsService.logText(request) { success, message ->
                         scope.launch {
                             isSending = false
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            if (success && '\n' in message) {
+                                confirmation = "Logged:\n$message"
+                            } else {
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
                             if (success) {
                                 pending = null
                                 transcript = Transcript()

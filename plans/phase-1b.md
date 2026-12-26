@@ -2,6 +2,25 @@
 
 Build on Phase 1A without changing the two-button workflow. One voice submission can describe several events, but ingredients in one meal must not inflate the meal count. Develop against synthetic data only.
 
+## Local implementation (not deployed)
+
+The runtime prompt and validation live in `apps-script/Extraction.js`. The prompt below is a design reference, not loaded at runtime. New clients opt in explicitly. `Submissions` G–L hold event count, parser version, event schema version, model, parsed time and request mode. `Logs` H–U hold event ID, occasion ID, logged time, zone, subtype, value, unit, duration in minutes, intensity, tags, time source, precision, attributes and correction flag. No historical backfill.
+
+Food ingredients use `source: reported` or `source: inferred`. Generic bread may be inferred from a sandwich, but neither its quantity nor its grain type. Only reported ingredient groups contribute to the Tags column. See the [sandwich fixture](examples/sandwich.json).
+
+- [Extraction schema](phase-1b.schema.json) and [prompt](phase-1b.prompt.txt) describe model output, not the HTTP envelope. Proposed metadata: `parserVersion=2.0.0`, `eventSchemaVersion=2`, `model` and `parsedAt` (UTC). The backend supplies these fields, not Gemini. Keep API `schemaVersion=2` and opt in with `capabilities: ["multiEvent"]`. Use the schema as the validation contract, not necessarily as a provider-native schema.
+- For the new capability, use separate `date` and nullable `time` in responses. Show `Dinner · Jan 1 · time unknown` instead of midnight. Keep the original `timestamp` contract for legacy and non-opted-in clients. Empty times become blank cells, never zero. Default submission times remain distinguishable from reported times. Omit unknown, default and date-only times from precise timing analysis.
+- Generate `eventId = logId + ':e' + oneBasedIndex` and `occasionId = logId + ':o' + occasion` once when preparing the result. Persist both in `Logs`. Count distinct occasions with consumed food, not rows. Exclude skipped meals. A shared occasion does not imply that every item was consumed. Never group across submissions solely by matching timestamps.
+- Validate dates, time zones, units and category semantics in code as well as validating shape. Do not infer drug names or doses. Preserve nulls, explicit zero and reported units separately from normalized values.
+
+Synthetic examples use `2026-01-02T14:00:00-08:00` in `America/Los_Angeles`:
+
+| Transcript | Expected output |
+|---|---|
+| At 8 AM for breakfast I had oatmeal with blueberries, coffee and took 4 g of creatine. | [Three events, one occasion](examples/breakfast.json) |
+| I had dinner yesterday. | [Date only, no invented time](examples/dinner.json) |
+| I skipped medication A this morning. An hour ago I took 5 mg of medication B. | [Two actions and occasions](examples/medication.json) |
+
 ## Compatibility and parsing
 
 1. Preserve legacy text replies and the Phase 1A v2 contract. The installed Android client accepts exactly one event. Require an explicit multi-event capability on new requests before returning arrays with multiple events. Keep one-event extraction for older clients. Update Android to validate the entire nonempty array and show a concise confirmation with category and parsed time for each event. Retain the transcript on failure.

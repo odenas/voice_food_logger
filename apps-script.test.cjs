@@ -14,7 +14,7 @@ function setup() {
     return {
       getLastRow: () => rows.length,
       getLastColumn: () => Math.max(...rows.map(row => row.length)),
-      appendRow: row => rows.push(Array.from(row, value => value.replace(/^'/, ''))),
+      appendRow: row => rows.push(Array.from(row, value => typeof value === 'string' ? value.replace(/^'/, '') : value)),
       getRange(r, c, n = 1, width = 1) {
         return {
           getValues: () => rows.slice(r - 1, r - 1 + n).map(row => Array.from({length: width}, (_, i) => row[c - 1 + i] ?? '')),
@@ -38,7 +38,9 @@ function setup() {
     Utilities: {formatDate: (d, zone) => d.toLocaleString('sv-SE', {timeZone: zone})},
     ContentService: { MimeType: {JSON: 'json', TEXT: 'text'}, createTextOutput: text => ({setMimeType: type => type === 'json' ? JSON.parse(text) : text}) }
   });
-  vm.runInContext(fs.readFileSync(`${__dirname}/apps-script/Code.js`, 'utf8'), context);
+  for (const file of ['Extraction.js', 'Code.js']) {
+    vm.runInContext(fs.readFileSync(`${__dirname}/apps-script/${file}`, 'utf8'), context);
+  }
   context.callGemini = () => event;
   return {tables, context, post: (data = request) => context.doPost({postData: {contents: JSON.stringify(data)}})};
 }
@@ -107,4 +109,109 @@ test('a lost acknowledgement after append does not duplicate an event', () => {
   assert.equal(post().status, 'write_failed');
   assert.equal(post().success, true);
   assert.equal(tables.Logs.length, 2);
+});
+
+const multi = {...request, capabilities: ['multiEvent'], loggedAt: '2026-01-02T14:00:00-08:00'};
+const fixture = name => structuredClone(require(`./plans/examples/${name}.json`));
+
+test('a meal, coffee and creatine share one occasion and replay original provenance', () => {
+  const {post, tables, context} = setup();
+  context.callGemini = () => fixture('breakfast');
+  const result = post(multi);
+  assert.equal(result.success, true);
+  assert.equal(result.events.length, 3);
+  assert.equal(new Set(result.events.map(e => e.occasionId)).size, 1);
+  assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
+  assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
+  const metadata = tables.Submissions[1].slice(6);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.0.0',2,context.MODEL_NAME]);
+  assert.ok(Date.parse(metadata[4]));
+  context.MODEL_NAME = 'changed';
+  context.callGemini = () => { throw Error(); };
+  assert.deepEqual(post(multi), result);
+  assert.deepEqual(tables.Submissions[1].slice(6), metadata);
+  assert.equal(post({...multi, capabilities: []}).status, 'conflict');
+});
+
+test('normalizes explicit measurements without treating time in bed as sleep', () => {
+  const {post, context} = setup();
+  const base = fixture('sandwich').events[0];
+  delete base.items;
+  const observation = (category, subcategory, details, extra) => ({...base, category, subcategory, details, ...extra});
+  context.callGemini = () => ({events: [
+    fixture('breakfast').events[0],
+    observation('exercise','walking','Walk',{occasion:2, duration:{value:0.5,unit:'hours'}}),
+    observation('sleep','night','Time in bed',{occasion:3, bedtime:'2026-01-01T23:00:00-08:00', wakeTime:'2026-01-02T06:30:00-08:00', time:'06:30:00', timeSource:'explicit', timePhrase:'6:30 am', precision:'minute'}),
+    observation('weight','body_weight','Morning weight',{occasion:4, quantity:{value:150,unit:'lb'}}),
+    observation('mood status','mood','Happy',{occasion:5}),
+    observation('physical status','energy','Low energy',{occasion:5, quantity:{value:0,unit:'score',scaleMax:10}}),
+    observation('general note','work','Working from home',{occasion:6}),
+    observation('medication','unspecified','Took my meds',{occasion:7,substance:null,action:'taken'})
+  ]});
+  const {events} = post(multi);
+  assert.equal(events.length, 8);
+  assert.equal(events[1].durationMin, 30);
+  assert.equal(events[2].timeInBedMin, 450);
+  assert.equal(events[2].durationMin, undefined);
+  assert.equal(events[3].weightKg.toFixed(3), '68.039');
+  assert.equal(events[3].quantity.unit, 'lb');
+  assert.equal(events[4].quantity, null);
+  assert.equal(events[5].quantity.value, 0);
+  assert.equal(events[6].timeSource, 'default');
+  assert.equal(events[7].quantity, null);
+});
+
+test('upgrades old headers without changing historical rows or replaying old requests', () => {
+  const {post, tables, context} = setup();
+  tables.Logs[0].push('Log ID');
+  const historical = ['2026-01-01','23:15:00','Thursday','food','apple','apple',request.logId];
+  tables.Logs.push(historical.slice());
+  const saved = {success:true,logId:request.logId,events:[event],message:'Recorded'};
+  tables.Submissions = [['Log ID','Logged At','Time Zone','Verbatim Text','Status','Result'],
+    [request.logId,request.loggedAt,request.timeZone,request.rawText,'processed',JSON.stringify(saved)]];
+  assert.deepEqual(post(), saved);
+  context.callGemini = () => fixture('dinner');
+  assert.equal(post({...multi,logId:multi.logId.replace(/1$/, '2')}).success, true);
+  assert.deepEqual(tables.Logs[1],historical);
+  assert.equal(tables.Submissions[1].length,6);
+});
+
+test('partial writes resume by event ID, not submission ID', () => {
+  const {post, tables, context} = setup();
+  context.callGemini = () => fixture('breakfast');
+  tables.Logs.push = function(row) { delete this.push; this.push(row); throw Error('timeout'); };
+  assert.equal(post(multi).status, 'write_failed');
+  assert.equal(tables.Submissions[1][4], 'prepared');
+  context.callGemini = () => { throw Error(); };
+  assert.equal(post(multi).success, true);
+  assert.deepEqual(tables.Logs.slice(1).map(r => r[7]), [1,2,3].map(i => multi.logId + ':e' + i));
+});
+
+test('inference stays separate; invalid second event rejects the whole batch', () => {
+  const {post, tables, context} = setup();
+  const parsed = fixture('sandwich');
+  const food = parsed.events[0];
+  context.callGemini = () => parsed;
+  food.items[2].quantity = {value: 2, unit: 'slices'};
+  assert.equal(post(multi).status, 'parse_failed');
+  food.items[2].quantity = null;
+  parsed.events.push({...food, date: '2026-02-30'});
+  assert.equal(post(multi).status, 'parse_failed');
+  assert.equal(tables.Logs.length, 1);
+  parsed.events.pop();
+  assert.equal(post(multi).success, true);
+  assert.equal(JSON.parse(tables.Logs[1][19]).items[2].source, 'inferred');
+  assert.equal(tables.Logs[1][16], 'processed_meat, dairy');
+});
+
+test('date-only dinner stays blank and medication actions remain separate', () => {
+  const {post, tables, context} = setup();
+  context.callGemini = () => fixture('dinner');
+  assert.match(post(multi).message, /time unknown/);
+  assert.equal(tables.Logs[1][1], '');
+  context.callGemini = () => fixture('medication');
+  const meds = post({...multi, logId: multi.logId.replace(/1$/, '2')});
+  assert.equal(meds.events[0].action, 'skipped');
+  assert.equal(meds.events[0].quantity, null);
+  assert.deepEqual(tables.Logs[3].slice(12,14), [5,'mg']);
 });

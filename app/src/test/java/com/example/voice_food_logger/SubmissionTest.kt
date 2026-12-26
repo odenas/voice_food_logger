@@ -26,6 +26,18 @@ class SubmissionTest {
         }
     }
 
+    @Test fun optsInAndChecksEveryReturnedEvent() {
+        assertTrue(request.encode().contains("multiEvent"))
+        val first = """{"eventId":"${request.logId}:e1","occasionId":"${request.logId}:o1","category":"food","details":"Dinner","date":"2026-01-01","time":null,"precision":"date_only"}"""
+        val second = """{"eventId":"${request.logId}:e2","occasionId":"${request.logId}:o2","category":"supplement","details":"Creatine","date":"2026-01-02","time":"00:10:00","precision":"minute"}"""
+        val response = """{"success":true,"logId":"${request.logId}","message":"Dinner and creatine","events":[$first,$second]}"""
+        assertEquals(true to "Dinner and creatine", request.result(response))
+        for (bad in listOf(second.replace("00:10:00", "24:00:00"), second.replace("e2\"", "e1\""),
+            second.replace("2026-01-02", "2026-02-30"), second.replace("\"00:10:00\"", "null"), second.replace(request.logId, "other"))) {
+            assertFalse(request.result(response.replace(second, bad)).first)
+        }
+    }
+
     @Test fun showsBackendFailureMessage() {
         val body = """{"success":false,"logId":"${request.logId}","message":"Could not parse entry.","events":[],"status":"parse_failed"}"""
         assertEquals(false to "Could not parse entry.", request.result(body))

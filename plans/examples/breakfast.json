@@ -1,0 +1,22 @@
+{
+  "events": [
+    {
+      "occasion": 1, "category": "food", "subcategory": "breakfast", "details": "Oatmeal with blueberries",
+      "date": "2026-01-02", "time": "08:00:00", "timeSource": "explicit", "precision": "hour", "timePhrase": "8 AM",
+      "quantity": null, "items": [
+        {"name": "oatmeal", "source": "reported", "quantity": null, "groups": ["whole_grains"]},
+        {"name": "blueberries", "source": "reported", "quantity": null, "groups": ["fruit"]}
+      ]
+    },
+    {
+      "occasion": 1, "category": "beverage", "subcategory": "coffee", "details": "Coffee",
+      "date": "2026-01-02", "time": "08:00:00", "timeSource": "explicit", "precision": "hour", "timePhrase": "8 AM",
+      "quantity": null
+    },
+    {
+      "occasion": 1, "category": "supplement", "subcategory": "named", "details": "Took 4 g of creatine",
+      "date": "2026-01-02", "time": "08:00:00", "timeSource": "explicit", "precision": "hour", "timePhrase": "8 AM",
+      "substance": "creatine", "action": "taken", "quantity": {"value": 4, "unit": "g"}
+    }
+  ]
+}

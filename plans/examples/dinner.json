@@ -1,0 +1,9 @@
+{
+  "events": [
+    {
+      "occasion": 1, "category": "food", "subcategory": "dinner", "details": "Had dinner",
+      "date": "2026-01-01", "time": null, "timeSource": "relative", "precision": "date_only", "timePhrase": "yesterday",
+      "quantity": null
+    }
+  ]
+}

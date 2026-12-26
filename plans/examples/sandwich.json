@@ -1,0 +1,11 @@
+{
+  "events": [{
+    "occasion": 1, "category": "food", "subcategory": "other", "details": "Ham and cheese sandwich",
+    "date": "2026-01-02", "time": "14:00:00", "timeSource": "default", "precision": "second",
+    "quantity": null, "items": [
+      {"name": "ham", "source": "reported", "quantity": null, "groups": ["processed_meat"]},
+      {"name": "cheese", "source": "reported", "quantity": null, "groups": ["dairy"]},
+      {"name": "bread", "source": "inferred", "quantity": null, "groups": []}
+    ]
+  }]
+}

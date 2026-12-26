@@ -1,7 +1,10 @@
 var MODEL_NAME = "gemini-3.5-flash-lite"; // Note: Use the exact name found in your list
 var GEMINI_API_KEY = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
-const LOG_HEADERS = ['Date', 'Time', 'Day', 'Category', 'Details', 'Verbatim Text', 'Log ID'];
-const SUB_HEADERS = ['Log ID', 'Logged At', 'Time Zone', 'Verbatim Text', 'Status', 'Result'];
+const LOG_HEADERS = ['Date', 'Time', 'Day', 'Category', 'Details', 'Verbatim Text', 'Log ID', 'Event ID',
+  'Occasion ID', 'Logged At', 'Time Zone', 'Subcategory', 'Value', 'Unit', 'Duration Min', 'Intensity',
+  'Tags', 'Time Source', 'Time Precision', 'Attributes', 'Corrected'];
+const SUB_HEADERS = ['Log ID', 'Logged At', 'Time Zone', 'Verbatim Text', 'Status', 'Result',
+  'Event Count', 'Parser Version', 'Event Schema Version', 'Model', 'Parsed At', 'Request Mode'];
 const CATEGORIES = ['food', 'exercise', 'mood status', 'physical status', 'weight', 'general note'];
 
 function doPost(e) {
@@ -11,6 +14,8 @@ function doPost(e) {
   try {
     data = JSON.parse(e.postData.contents);
     legacy = data.schemaVersion === undefined;
+    if (data.capabilities !== undefined && !Array.isArray(data.capabilities)) throw Error();
+    data.multi = !legacy && (data.capabilities || []).includes('multiEvent');
     if (typeof data.rawText !== 'string' || !data.rawText.trim() || data.rawText.length > 8000) throw Error();
     // Get current time context for the AI
     let reference = new Date();
@@ -35,11 +40,14 @@ function doPost(e) {
     status = 'parse_failed';
     let event;
     try {
-      const parsed = callGemini(data.rawText, context);
-      if (!CATEGORIES.includes(parsed.category) || typeof parsed.details !== 'string' ||
-          !parsed.details.trim() || parsed.details.length > 2000) throw Error();
-      calendarDay(parsed.timestamp);
-      event = {category: parsed.category, details: parsed.details, timestamp: parsed.timestamp};
+      const parsed = callGemini(data.rawText, context, data.multi ? extractionPrompt(data) : null);
+      if (data.multi) {
+        event = prepareEvents(parsed, data);
+      } else {
+        if (!CATEGORIES.includes(parsed.category) || !nonempty(parsed.details)) throw Error();
+        calendarDay(parsed.timestamp);
+        event = {category: parsed.category, details: parsed.details, timestamp: parsed.timestamp};
+      }
     } catch (error) {
       if (!legacy) {
         status = 'write_failed';
@@ -86,10 +94,12 @@ function table(book, name, headers) {
     sheet.appendRow(headers);
   } else {
     const existing = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
-    if (name === 'Logs' && existing[6] === '' && headers.slice(0, 6).every((h, i) => existing[i] === h)) {
-      if (sheet.getLastColumn() > 6) throw Error();
-      sheet.getRange(1, 7).setValues([['Log ID']]);
-    } else if (headers.some((h, i) => existing[i] !== h)) throw Error();
+    const width = sheet.getLastColumn();
+    if (headers.slice(0, width).some((h, i) => existing[i] !== h)) throw Error();
+    if (width < headers.length) {
+      if (width !== 6 && !(name === 'Logs' && width === 7)) throw Error();
+      sheet.getRange(1, width + 1, 1, headers.length - width).setValues([headers.slice(width)]);
+    }
   }
   return sheet;
 }
@@ -105,13 +115,14 @@ function submission(book, data, event) {
   const sheet = table(book, 'Submissions', SUB_HEADERS);
   const id = data.logId;
   const row = findId(sheet, 1, id);
+  const mode = data.multi ? 'multiEvent' : 'single';
   if (!row) {
     if (event !== undefined) throw Error();
-    sheet.appendRow([id, "'" + data.loggedAt, data.timeZone, "'" + data.rawText, 'pending', '']);
+    sheet.appendRow([id, "'" + data.loggedAt, data.timeZone, "'" + data.rawText, 'pending', '', '', '', '', '', '', mode]);
     return null;
   }
-  const [, loggedAt, zone, text, state, json] = sheet.getRange(row, 1, 1, 6).getValues()[0];
-  if (loggedAt !== data.loggedAt || zone !== data.timeZone || text !== data.rawText) return failure(id, 'conflict');
+  const [, loggedAt, zone, text, state, json, , , , , , savedMode] = sheet.getRange(row, 1, 1, SUB_HEADERS.length).getValues()[0];
+  if ((savedMode || 'single') !== mode || loggedAt !== data.loggedAt || zone !== data.timeZone || text !== data.rawText) return failure(id, 'conflict');
   if (state === 'processed') return JSON.parse(json);
   const update = (status, value) => sheet.getRange(row, 5, 1, 2).setValues([[status, value]]);
   if (state === 'prepared') event = JSON.parse(json);
@@ -121,10 +132,15 @@ function submission(book, data, event) {
     return failure(id, 'parse_failed');
   }
   if (state !== 'prepared') {
-    update('prepared', JSON.stringify(event));
+    if (data.multi) {
+      sheet.getRange(row, 5, 1, 7).setValues([['prepared', JSON.stringify(event), event.events.length,
+        event.parserVersion, event.eventSchemaVersion, event.model, event.parsedAt]]);
+    } else {
+      update('prepared', JSON.stringify(event));
+    }
     SpreadsheetApp.flush();
   }
-  const result = appendEvent(book, text, id, event);
+  const result = data.multi ? appendStructured(book, data, event) : appendEvent(book, text, id, event);
   SpreadsheetApp.flush();
   update('processed', JSON.stringify(result));
   return result;
@@ -149,10 +165,27 @@ function appendEvent(book, text, id, event) {
   return {success: true, logId: id, message: `Logged as ${event.category} at ${time}`, events: [event]};
 }
 
-function callGemini(text, contextTime) {
+function appendStructured(book, data, result) {
+  const sheet = table(book, 'Logs', LOG_HEADERS);
+  for (const event of result.events) {
+    if (findId(sheet, 8, event.eventId)) continue;
+    const {date, time, category, details, eventId, occasionId, subcategory, timeSource, precision,
+      quantity, durationMin, intensity, tags = [], ...attributes} = event;
+    const groups = (event.items || []).filter(item => item.source === 'reported').flatMap(item => item.groups);
+    const labels = [...new Set([...tags.filter(tag => !FOOD_GROUPS.includes(tag)), ...groups])].join(', ');
+    const day = calendarDay(date + ' ' + (time || '00:00:00'));
+    sheet.appendRow([date, time || '', day, category, "'" + details, "'" + data.rawText, data.logId,
+      eventId, occasionId, "'" + data.loggedAt, data.timeZone, subcategory, quantity ? quantity.value : '',
+      quantity ? "'" + quantity.unit : '', durationMin || '', intensity || '', labels ? "'" + labels : '',
+      timeSource, precision, JSON.stringify({...attributes, quantity}), false]);
+  }
+  return result;
+}
+
+function callGemini(text, contextTime, structuredPrompt) {
   if (!GEMINI_API_KEY) throw Error();
   var url = "https://generativelanguage.googleapis.com/v1/models/" + MODEL_NAME + ":generateContent";
-  var prompt = "Current System Time: " + contextTime + "\n" +
+  var prompt = structuredPrompt || "Current System Time: " + contextTime + "\n" +
                "Analyze this text: " + JSON.stringify(text) + "\n\n" +
                "Tasks:\n" +
                "1. Category: Must be one of: " + CATEGORIES.join(', ') + ".\n" +

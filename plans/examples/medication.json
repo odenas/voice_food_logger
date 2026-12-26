@@ -1,0 +1,14 @@
+{
+  "events": [
+    {
+      "occasion": 1, "category": "medication", "subcategory": "named", "details": "Skipped medication A",
+      "date": "2026-01-02", "time": null, "timeSource": "relative", "precision": "part_of_day", "timePhrase": "this morning",
+      "substance": "medication A", "action": "skipped", "quantity": null
+    },
+    {
+      "occasion": 2, "category": "medication", "subcategory": "named", "details": "Took 5 mg of medication B",
+      "date": "2026-01-02", "time": "13:00:00", "timeSource": "relative", "precision": "hour", "timePhrase": "an hour ago",
+      "substance": "medication B", "action": "taken", "quantity": {"value": 5, "unit": "mg"}
+    }
+  ]
+}

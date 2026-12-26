@@ -11,7 +11,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
@@ -20,16 +22,32 @@ import java.util.UUID
 private val json = Json { ignoreUnknownKeys = true }
 
 @Serializable
-private data class LoggedEvent(val category: String, val details: String, val timestamp: String)
+private data class LoggedEvent(
+    val category: String,
+    val details: String,
+    val timestamp: String? = null,
+    val eventId: String? = null,
+    val occasionId: String? = null,
+    val date: String? = null,
+    val time: String? = null,
+    val precision: String? = null
+)
 
 @Serializable
 private data class LogResponse(val success: Boolean, val logId: String, val message: String, val events: List<LoggedEvent>)
 
 @Serializable
-data class LogRequest(val rawText: String, val logId: String, val loggedAt: String, val timeZone: String, val schemaVersion: Int) {
+data class LogRequest(
+    val rawText: String,
+    val logId: String,
+    val loggedAt: String,
+    val timeZone: String,
+    val schemaVersion: Int,
+    val capabilities: List<String> = emptyList()
+) {
     companion object {
         fun create(text: String, now: ZonedDateTime = ZonedDateTime.now()) = LogRequest(
-            text, UUID.randomUUID().toString(), now.withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), now.zone.id, 2
+            text, UUID.randomUUID().toString(), now.withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), now.zone.id, 2, listOf("multiEvent")
         )
     }
 
@@ -44,10 +62,24 @@ data class LogRequest(val rawText: String, val logId: String, val loggedAt: Stri
         }
         if (response.logId != logId || response.message.isBlank()) return unconfirmed
         if (!response.success) return false to response.message
-        val event = response.events.singleOrNull() ?: return unconfirmed
-        if (event.category.isBlank() || event.details.isBlank()) return unconfirmed
+        if (response.events.isEmpty()) return unconfirmed
         try {
-            LocalDateTime.parse(event.timestamp.replace(' ', 'T'))
+            response.events.forEachIndexed { index, event ->
+                if (event.category.isBlank() || event.details.isBlank()) return unconfirmed
+                if (event.timestamp != null && event.eventId == null && response.events.size == 1) {
+                    LocalDateTime.parse(event.timestamp.replace(' ', 'T'))
+                    return@forEachIndexed
+                }
+                if ("multiEvent" !in capabilities || event.eventId != "$logId:e${index + 1}") return unconfirmed
+                val occasion = event.occasionId?.substringAfter("$logId:o", "")?.toIntOrNull() ?: return unconfirmed
+                if (event.occasionId != "$logId:o$occasion" || occasion !in 1..(index + 1)) return unconfirmed
+                LocalDate.parse(event.date ?: return unconfirmed)
+                when (event.precision) {
+                    "date_only", "part_of_day", "unknown" -> if (event.time != null) return unconfirmed
+                    "hour", "minute", "second", "approximate" -> LocalTime.parse(event.time ?: return unconfirmed)
+                    else -> return unconfirmed
+                }
+            }
         } catch (_: DateTimeParseException) {
             return unconfirmed
         }
