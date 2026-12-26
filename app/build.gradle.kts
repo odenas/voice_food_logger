@@ -62,7 +62,6 @@ dependencies {
 
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.google.ai.client)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

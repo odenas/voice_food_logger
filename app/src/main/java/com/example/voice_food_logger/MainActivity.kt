@@ -38,6 +38,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.serialization.json.Json
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +72,11 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var transcript by remember { mutableStateOf(Transcript()) }
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var transcript by remember {
+        val text = pending?.let { Json.decodeFromString<LogRequest>(it).rawText }.orEmpty()
+        mutableStateOf(Transcript(completed = text))
+    }
     var isSending by remember { mutableStateOf(false) }
     val isRecordingActive = transcript.recording
     val fullDisplay = transcript.text.ifEmpty {
@@ -130,6 +136,7 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
     }
 
     fun startRecording() {
+        pending = null
         transcript = Transcript(recording = true)
         speechRecognizer.startListening(speechIntent)
     }
@@ -193,11 +200,14 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
                 onClick = {
                     isSending = true
                     transcript = transcript.finishPhrase("")
-                    sheetsService.logText(transcript.text) { success, message ->
+                    val request = pending?.let { Json.decodeFromString<LogRequest>(it) }
+                        ?: LogRequest.create(transcript.text).also { pending = it.encode() }
+                    sheetsService.logText(request) { success, message ->
                         scope.launch {
                             isSending = false
                             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                             if (success) {
+                                pending = null
                                 transcript = Transcript()
                             }
                         }
