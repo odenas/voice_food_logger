@@ -226,7 +226,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.1.1',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.1.2',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };
@@ -359,6 +359,37 @@ test('a broad morning observation never saves a guessed medication clock', () =>
     assert.deepEqual(post(data), result);
     assert.equal(tables.Logs.length, 3);
   }
+});
+
+test('irrelevant exercise intensity never blocks or contaminates medication records', () => {
+  for (const intensity of ['unknown', 'light', 'moderate', 'vigorous', null]) {
+    const {post, context, tables} = setup();
+    const parsed = fixture('medication');
+    parsed.events[0].intensity = intensity;
+    context.callGemini = () => parsed;
+    const result = post(multi);
+    assert.equal(result.success, true);
+    assert.equal(result.events[0].intensity, undefined);
+    assert.equal(result.events[0].action, 'skipped');
+    assert.equal(result.events[1].action, 'taken');
+    assert.equal(result.events[1].quantity.value, 5);
+    assert.equal(tables.Logs[1][15], '');
+    assert.deepEqual(post(multi), result);
+    assert.equal(tables.Logs.length, 3);
+  }
+});
+
+test('exercise intensity is still validated and stored', () => {
+  const {post, context, tables} = setup();
+  const parsed = fixture('dinner');
+  const exercise = parsed.events[0];
+  Object.assign(exercise, {category:'exercise', subcategory:'walking', details:'Walk', intensity:'invalid'});
+  context.callGemini = () => parsed;
+  assert.equal(post(multi).status, 'parse_failed');
+  assert.equal(tables.Logs.length, 1);
+  exercise.intensity = 'moderate';
+  assert.equal(post(multi).success, true);
+  assert.equal(tables.Logs[1][15], 'moderate');
 });
 
 test('multi-event warnings identify the rejected field without revealing model data and retry safely', () => {

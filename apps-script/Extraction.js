@@ -1,4 +1,4 @@
-const PARSER_VERSION = '2.1.1';
+const PARSER_VERSION = '2.1.2';
 const EVENT_SCHEMA_VERSION = 2;
 const SUBTYPES = {
   food: ['breakfast', 'lunch', 'dinner', 'snack', 'other'],
@@ -50,7 +50,7 @@ Food: items is an array of {name,source,quantity,groups}. Allowed groups: ${FOOD
 Example food fields for "a ham and cheese sandwich": {"details":"Ham and cheese sandwich","items":[{"name":"ham","source":"reported","quantity":null,"groups":["processed_meat"]},{"name":"cheese","source":"reported","quantity":null,"groups":["dairy"]},{"name":"bread","source":"inferred","quantity":null,"groups":[]}]}.
 Do not guess grain type, portion or condiments. Exclusions and substitutions override examples: never add bread to a breadless or lettuce-wrapped sandwich. Never put inferred ingredients in details or tags. Do not infer meal type from time. For skipped meals use tags ["skipped"] without items.
 Medication and supplement require substance (reported name or null), subcategory named or unspecified and action (${ACTIONS.join(', ')}). Creatine is a supplement. Do not infer substances from 'my medications'. A skip is not intake. For dose changes keep both amounts in details and the new dose in quantity.
-Optional tags are short strings. Exercise intensity: light, moderate, vigorous, unknown. For exercise or sleep use duration {value,unit} only when explicitly reported. Sleep: use wake date/time when stated, optional bedtime and wakeTime ISO timestamps with offsets; time in bed is not actual sleep.
+Optional tags are short strings. Only exercise events may include intensity (light, moderate, vigorous, unknown). Omit intensity entirely for every other category. For exercise or sleep use duration {value,unit} only when explicitly reported. Sleep: use wake date/time when stated, optional bedtime and wakeTime ISO timestamps with offsets; time in bed is not actual sleep.
 Transcript: ${JSON.stringify(data.rawText)}`;
 }
 
@@ -124,7 +124,8 @@ function normalizeEvent(event, data, index) {
   const normalized = {...event, time: noClock ? null : time, eventId: `${data.logId}:e${index + 1}`, occasionId: `${data.logId}:o${occasion}`};
   if (emptyItems) delete normalized.items;
   if (!nonempty(event.timePhrase)) delete normalized.timePhrase;
-  if (event.intensity !== undefined) ensure(category === 'exercise' && ['light','moderate','vigorous','unknown'].includes(event.intensity), 'intensity');
+  if (category !== 'exercise') delete normalized.intensity;
+  else if (event.intensity !== undefined) ensure(['light','moderate','vigorous','unknown'].includes(event.intensity), 'intensity');
   if (event.duration !== undefined) {
     ensure(['exercise','sleep'].includes(category) && event.duration !== null, 'duration');
     validateQuantity(event.duration, 'duration');
