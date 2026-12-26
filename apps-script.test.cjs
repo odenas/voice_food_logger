@@ -45,6 +45,71 @@ function setup(mockGemini = true) {
   return {tables, context, post: (data = request) => context.doPost({postData: {contents: JSON.stringify(data)}})};
 }
 
+function service(codes, output, headers = {}) {
+  const env = setup(false);
+  const calls = [], waits = [];
+  let now = Date.UTC(2026, 0, 1);
+  env.context.Date = class extends Date { static now() { return now; } };
+  env.context.Utilities.sleep = ms => { waits.push(ms); now += ms; };
+  env.context.UrlFetchApp = {fetch(url, options) {
+    const code = codes[calls.length] ?? codes.at(-1);
+    calls.push({url, config:JSON.parse(options.payload).generationConfig, timeout:options.timeoutSeconds});
+    return {getResponseCode: () => code, getHeaders: () => headers,
+      getContentText: () => JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(output)}]}}]})};
+  }};
+  return {...env, calls, waits};
+}
+
+test('structured generation retries only the model call and stores one result', () => {
+  const {post, calls, waits, tables} = service([503, 502, 500, 200], fixture('breakfast'));
+  assert.equal(post(multi).success, true);
+  assert.equal(post(multi).success, true);
+  assert.equal(calls.length, 4);
+  assert.equal(waits.length, 3);
+  waits.forEach((ms, i) => assert.ok(ms >= 1000 * 2**i && ms < 1000 * 2**i + 250));
+  assert.match(calls[0].url, /\/v1beta\/models\//);
+  assert.ok(calls[3].timeout < calls[0].timeout);
+  const config = calls[0].config;
+  assert.equal(config.responseMimeType, 'application/json');
+  const schema = config.responseJsonSchema.properties.events.items;
+  assert.ok(schema.required.includes('time'));
+  assert.ok(schema.properties.category.enum.includes('medication'));
+  assert.ok(schema.properties.items.items.required.includes('source'));
+  assert.equal(tables.Submissions.length, 2);
+  assert.equal(tables.Logs.length, 4);
+});
+
+test('rate limits honor Retry-After within budget and never sleep past it', () => {
+  const brief = service([429,200], event, {'retry-after':'3'});
+  assert.equal(brief.post().success, true);
+  assert.ok(brief.waits[0] >= 3000);
+  assert.match(brief.calls[0].url, /\/v1\/models\//);
+  assert.equal(brief.calls[0].config.responseJsonSchema, undefined);
+  const long = service([429], event, {'Retry-After':'Thu, 01 Jan 2026 00:02:00 GMT'});
+  assert.equal(long.post().status, 'service_unavailable');
+  assert.deepEqual(long.waits, []);
+});
+
+test('temporary failures stop after four attempts and recover with the same ID', () => {
+  const env = service([504,503,503,503,200], fixture('dinner'));
+  assert.equal(env.post(multi).status, 'service_unavailable');
+  assert.equal(env.calls.length, 4);
+  assert.equal(env.tables.Submissions[1][4], 'service_unavailable');
+  assert.equal(env.tables.Logs.length, 1);
+  assert.equal(env.post(multi).success, true);
+  assert.equal(env.tables.Submissions.length, 2);
+  assert.equal(env.tables.Logs.length, 2);
+});
+
+test('permanent HTTP and validation failures do not trigger retries', () => {
+  for (const code of [400,401,403,200]) {
+    const env = service([code], {events:[]});
+    assert.equal(env.post(multi).status, code === 200 ? 'parse_failed' : 'service_error');
+    assert.equal(env.calls.length, 1);
+    assert.deepEqual(env.waits, []);
+  }
+});
+
 test('parser diagnostics distinguish service and validation failures without logging data', () => {
   const {post, context, tables} = setup(false);
   const output = [];
@@ -52,8 +117,8 @@ test('parser diagnostics distinguish service and validation failures without log
   const candidate = text => JSON.stringify({candidates: [{content: {parts: [{text}]}}]});
   for (const [code, body] of [[429, 'private body'], [200, '{}'], [200, candidate('private text')],
     [200, candidate(JSON.stringify({...event, category: 'unknown'}))], [200, candidate(JSON.stringify({...event, timestamp: 'invalid'}))]]) {
-    context.UrlFetchApp = {fetch: () => ({getResponseCode: () => code, getContentText: () => body})};
-    assert.equal(post().status, 'parse_failed');
+    context.UrlFetchApp = {fetch: () => ({getResponseCode: () => code, getHeaders: () => ({'Retry-After':'120'}), getContentText: () => body})};
+    assert.equal(post().status, code === 429 ? 'service_unavailable' : 'parse_failed');
   }
   assert.deepEqual(output, ['Extraction failed: HTTP 429', 'Extraction failed: missing candidate text',
     'Extraction failed: invalid JSON', 'Extraction failed: invalid category', 'Extraction failed: invalid timestamp']);
@@ -143,7 +208,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.0.4',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.1.0',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };

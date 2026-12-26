@@ -18,6 +18,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -88,7 +89,10 @@ data class LogRequest(
 }
 
 class SheetsService(private val webhookUrl: String) {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(75, TimeUnit.SECONDS)
+        .build()
 
     // REPLACE THIS with your updated Google Apps Script Web App URL after redeploying
     fun logText(submission: LogRequest, onResult: (Boolean, String) -> Unit) {

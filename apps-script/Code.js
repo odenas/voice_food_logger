@@ -9,6 +9,13 @@ const CATEGORIES = ['food', 'exercise', 'mood status', 'physical status', 'weigh
 
 class ExtractionFailure extends Error {}
 
+class GeminiFailure extends ExtractionFailure {
+  constructor(message, status = 'service_error') {
+    super(message);
+    this.status = status;
+  }
+}
+
 function doPost(e) {
   let data;
   let legacy = false;
@@ -58,9 +65,11 @@ function doPost(e) {
       }
     } catch (error) {
       console.warn('Extraction failed: ' + (error instanceof ExtractionFailure ? error.message : stage));
+      const reason = error instanceof GeminiFailure ? error.status : 'parse_failed';
+      status = reason;
       if (!legacy) {
         status = 'write_failed';
-        return reply(locked(() => submission(book, data, null)), false);
+        return reply(locked(() => submission(book, data, null, reason)), false);
       }
       throw error;
     }
@@ -75,6 +84,8 @@ function doPost(e) {
 
 function failure(logId, status) {
   const messages = {invalid_request: 'Invalid submission.', parse_failed: 'Could not parse entry. Please retry.',
+    service_unavailable: 'Logging service temporarily unavailable. Retry later.',
+    service_error: 'Logging service rejected the request. Check backend configuration.',
     write_failed: 'Save not confirmed. Please retry.', conflict: 'Submission ID already used.'};
   return {success: false, logId, status, message: messages[status], events: []};
 }
@@ -120,7 +131,7 @@ function findId(sheet, column, id) {
   return match && match.getRow();
 }
 
-function submission(book, data, event) {
+function submission(book, data, event, reason) {
   const sheet = table(book, 'Submissions', SUB_HEADERS);
   const id = data.logId;
   const row = findId(sheet, 1, id);
@@ -137,8 +148,8 @@ function submission(book, data, event) {
   if (state === 'prepared') event = JSON.parse(json);
   if (event === undefined) return null;
   if (event === null) {
-    update('parse_failed', '');
-    return failure(id, 'parse_failed');
+    update(reason, '');
+    return failure(id, reason);
   }
   if (state !== 'prepared') {
     if (data.multi) {
@@ -191,9 +202,45 @@ function appendStructured(book, data, result) {
   return result;
 }
 
+function retryAfterMs(headers) {
+  const key = Object.keys(headers).find(name => name.toLowerCase() === 'retry-after');
+  if (!key) return 0;
+  const value = String(headers[key]).trim();
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  return Math.max(0, Date.parse(value) - Date.now()) || 0;
+}
+
+function fetchGemini(url, payload) {
+  const deadline = Date.now() + 30000;
+  let lastFailure = 'retry budget exhausted';
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const timeoutSeconds = Math.floor((deadline - Date.now()) / 1000);
+    if (timeoutSeconds < 1) break;
+    let response;
+    try {
+      response = UrlFetchApp.fetch(url, {
+        method: 'post', contentType: 'application/json', headers: {'x-goog-api-key': GEMINI_API_KEY},
+        payload, muteHttpExceptions: true, timeoutSeconds
+      });
+    } catch (error) {
+      throw new GeminiFailure('transport failure', 'service_unavailable');
+    }
+    const code = response.getResponseCode();
+    if (code === 200) return response;
+    lastFailure = `HTTP ${code}`;
+    if (![429, 500, 502, 503, 504].includes(code)) throw new GeminiFailure(lastFailure);
+    if (attempt === 3) break;
+    const delay = Math.max(1000 * 2 ** attempt, retryAfterMs(response.getHeaders())) + Math.floor(Math.random() * 250);
+    if (Date.now() + delay + 1000 > deadline) break;
+    Utilities.sleep(delay);
+  }
+  throw new GeminiFailure(lastFailure, 'service_unavailable');
+}
+
 function callGemini(text, contextTime, structuredPrompt) {
-  if (!GEMINI_API_KEY) throw Error();
-  var url = "https://generativelanguage.googleapis.com/v1/models/" + MODEL_NAME + ":generateContent";
+  if (!GEMINI_API_KEY) throw new GeminiFailure('missing configuration');
+  const api = structuredPrompt ? 'v1beta' : 'v1';
+  const url = `https://generativelanguage.googleapis.com/${api}/models/${MODEL_NAME}:generateContent`;
   var prompt = structuredPrompt || "Current System Time: " + contextTime + "\n" +
                "Analyze this text: " + JSON.stringify(text) + "\n\n" +
                "Tasks:\n" +
@@ -201,13 +248,9 @@ function callGemini(text, contextTime, structuredPrompt) {
                "2. Details: Short summary of the action/item.\n" +
                "3. Timestamp: Resolve relative times against Current System Time in its local zone. If no time is mentioned, use Current System Time.\n\n" +
                'Return ONLY JSON in this format: {"category": "...", "details": "...", "timestamp": "YYYY-MM-DD HH:mm:ss"}';
-  var response = UrlFetchApp.fetch(url, {
-    method: 'post', contentType: 'application/json', headers: {'x-goog-api-key': GEMINI_API_KEY},
-    payload: JSON.stringify({contents: [{parts: [{text: prompt}]}], generationConfig: {response_mime_type: 'application/json'}}),
-    muteHttpExceptions: true
-  });
-  const code = response.getResponseCode();
-  if (code !== 200) throw new ExtractionFailure(`HTTP ${code}`);
+  const generationConfig = {responseMimeType: 'application/json'};
+  if (structuredPrompt) generationConfig.responseJsonSchema = extractionSchema();
+  const response = fetchGemini(url, JSON.stringify({contents: [{parts: [{text: prompt}]}], generationConfig}));
   try {
     const json = JSON.parse(response.getContentText());
     const textPart = json?.candidates?.[0]?.content?.parts?.find(part => !part.thought && typeof part.text === 'string' && part.text.trim());
