@@ -31,77 +31,87 @@ Optional tags are short strings. Exercise intensity: light, moderate, vigorous, 
 Transcript: ${JSON.stringify(data.rawText)}`;
 }
 
-function ensure(condition) {
-  if (!condition) throw Error('Invalid event');
+function ensure(condition, field = 'invalid event') {
+  if (!condition) throw new ExtractionFailure(field);
 }
 
 function nonempty(value) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 2000;
 }
 
-function fields(value, allowed) {
-  ensure(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(k => allowed.includes(k)));
+function fields(value, allowed, prefix = '') {
+  ensure(value && typeof value === 'object' && !Array.isArray(value), prefix || 'expected object');
+  ensure(Object.keys(value).every(k => allowed.includes(k)), prefix ? `${prefix}: unexpected field` : 'unexpected field');
 }
 
-function validateQuantity(q) {
+function validateQuantity(q, path = 'quantity') {
   if (q === null) return;
-  fields(q, ['value', 'unit', 'approximate', 'scaleMax']);
-  ensure(Number.isFinite(q.value) && nonempty(q.unit) && q.unit.length <= 50);
-  if (q.approximate !== undefined) ensure(typeof q.approximate === 'boolean');
-  if (q.scaleMax !== undefined) ensure(Number.isFinite(q.scaleMax) && q.scaleMax > 0 && q.value <= q.scaleMax);
+  fields(q, ['value', 'unit', 'approximate', 'scaleMax'], path);
+  ensure(Number.isFinite(q.value), path + '.value');
+  ensure(nonempty(q.unit) && q.unit.length <= 50, path + '.unit');
+  if (q.approximate !== undefined) ensure(typeof q.approximate === 'boolean', path + '.approximate');
+  if (q.scaleMax !== undefined) ensure(Number.isFinite(q.scaleMax) && q.scaleMax > 0 && q.value <= q.scaleMax, path + '.scaleMax');
 }
 
 function normalizeEvent(event, data, index) {
   fields(event, ['category','subcategory','details','date','time','precision','timeSource','timePhrase','occasion',
     'quantity','items','tags','action','substance','intensity','duration','bedtime','wakeTime']);
   const {category, subcategory, occasion, quantity, timeSource, precision, time, date} = event;
-  ensure(nonempty(category) && Object.prototype.hasOwnProperty.call(SUBTYPES, category) && SUBTYPES[category].includes(subcategory));
-  ensure(nonempty(event.details) && Number.isSafeInteger(occasion) && occasion > 0 && occasion <= index + 1);
-  ensure(['explicit','relative','default'].includes(timeSource));
+  ensure(nonempty(category) && Object.prototype.hasOwnProperty.call(SUBTYPES, category), 'category');
+  ensure(SUBTYPES[category].includes(subcategory), 'subcategory');
+  ensure(nonempty(event.details), 'details');
+  ensure(Number.isSafeInteger(occasion) && occasion > 0 && occasion <= index + 1, 'occasion');
+  ensure(['explicit','relative','default'].includes(timeSource), 'timeSource');
   const noClock = ['date_only','part_of_day','unknown'].includes(precision);
-  ensure(noClock ? time === null : ['second','minute','hour','approximate'].includes(precision) && typeof time === 'string');
-  ensure(typeof date === 'string');
-  calendarDay(date + ' ' + (time === null ? '00:00:00' : time));
-  if (timeSource === 'default') ensure(precision === 'second' && date + 'T' + time === data.loggedAt.slice(0,19));
-  else ensure(nonempty(event.timePhrase));
-  if (event.tags !== undefined) ensure(Array.isArray(event.tags) && event.tags.every(nonempty) && new Set(event.tags).size === event.tags.length);
+  ensure(noClock || ['second','minute','hour','approximate'].includes(precision), 'precision');
+  ensure(noClock ? time === null : typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time), 'time');
+  ensure(typeof date === 'string', 'date');
+  try {
+    calendarDay(date + ' 00:00:00');
+  } catch (error) {
+    throw new ExtractionFailure('date');
+  }
+  if (timeSource === 'default') ensure(precision === 'second' && date + 'T' + time === data.loggedAt.slice(0,19), 'default timestamp');
+  else ensure(nonempty(event.timePhrase), 'timePhrase');
+  if (event.tags !== undefined) ensure(Array.isArray(event.tags) && event.tags.every(nonempty) && new Set(event.tags).size === event.tags.length, 'tags');
   validateQuantity(quantity);
   if (category === 'supplement' || category === 'medication') {
-    ensure(ACTIONS.includes(event.action) && (subcategory === 'named' ? nonempty(event.substance) : event.substance === null));
-    if (quantity) ensure(quantity.value > 0);
-  } else ensure(event.action === undefined && event.substance === undefined);
+    ensure(ACTIONS.includes(event.action), 'action');
+    ensure(subcategory === 'named' ? nonempty(event.substance) : event.substance === null, 'substance');
+    if (quantity) ensure(quantity.value > 0, 'quantity.value');
+  } else ensure(event.action === undefined && event.substance === undefined, 'unexpected action or substance');
   if (event.items !== undefined) {
-    ensure(category === 'food' && Array.isArray(event.items) && event.items.length && !(event.tags || []).includes('skipped'));
+    ensure(category === 'food' && Array.isArray(event.items) && event.items.length && !(event.tags || []).includes('skipped'), 'items');
     for (const item of event.items) {
-      fields(item, ['name','source','groups','quantity']);
-      ensure(nonempty(item.name) && ['reported','inferred'].includes(item.source));
-      ensure(Array.isArray(item.groups) && item.groups.every(g => FOOD_GROUPS.includes(g)) && new Set(item.groups).size === item.groups.length);
-      validateQuantity(item.quantity);
-      if (item.source === 'inferred') ensure(item.quantity === null);
+      fields(item, ['name','source','groups','quantity'], 'items');
+      ensure(nonempty(item.name) && ['reported','inferred'].includes(item.source), 'item name or source');
+      ensure(Array.isArray(item.groups) && item.groups.every(g => FOOD_GROUPS.includes(g)) && new Set(item.groups).size === item.groups.length, 'item groups');
+      validateQuantity(item.quantity, 'item.quantity');
+      if (item.source === 'inferred') ensure(item.quantity === null, 'inferred item quantity');
     }
   }
   const normalized = {...event, eventId: `${data.logId}:e${index + 1}`, occasionId: `${data.logId}:o${occasion}`};
-  if (event.intensity !== undefined) ensure(category === 'exercise' && ['light','moderate','vigorous','unknown'].includes(event.intensity));
+  if (event.intensity !== undefined) ensure(category === 'exercise' && ['light','moderate','vigorous','unknown'].includes(event.intensity), 'intensity');
   if (event.duration !== undefined) {
-    ensure(['exercise','sleep'].includes(category));
-    validateQuantity(event.duration);
+    ensure(['exercise','sleep'].includes(category) && event.duration !== null, 'duration');
+    validateQuantity(event.duration, 'duration');
     const unit = event.duration.unit.toLowerCase();
     const factor = /^(h|hrs?|hours?)$/.test(unit) ? 60 : /^(m|mins?|minutes?)$/.test(unit) ? 1 : /^(s|secs?|seconds?)$/.test(unit) ? 1/60 : 0;
     normalized.durationMin = event.duration.value * factor;
-    ensure(Number.isFinite(normalized.durationMin) && normalized.durationMin > 0);
+    ensure(Number.isFinite(normalized.durationMin) && normalized.durationMin > 0, 'duration value or unit');
   }
   for (const instant of [event.bedtime, event.wakeTime]) {
     if (instant === undefined) continue;
-    ensure(category === 'sleep' && nonempty(instant) && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(instant) && Number.isFinite(Date.parse(instant)));
+    ensure(category === 'sleep' && nonempty(instant) && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(instant) && Number.isFinite(Date.parse(instant)), 'bedtime or wakeTime');
   }
   if (event.bedtime && event.wakeTime) {
     normalized.timeInBedMin = (Date.parse(event.wakeTime) - Date.parse(event.bedtime)) / 60000;
-    ensure(normalized.timeInBedMin > 0);
+    ensure(normalized.timeInBedMin > 0, 'sleep interval');
   }
   if (category === 'weight' && quantity) {
     const unit = quantity.unit.toLowerCase();
     const factor = /^(kg|kgs|kilograms?|kilos?)$/.test(unit) ? 1 : /^(lbs?|pounds?)$/.test(unit) ? 0.45359237 : /^(g|grams?)$/.test(unit) ? 0.001 : 0;
-    ensure(factor && quantity.value > 0);
+    ensure(factor && quantity.value > 0, 'weight value or unit');
     normalized.weightKg = quantity.value * factor;
   }
   return normalized;
@@ -109,16 +119,22 @@ function normalizeEvent(event, data, index) {
 
 function prepareEvents(parsed, data) {
   fields(parsed, ['events']);
-  ensure(Array.isArray(parsed.events) && parsed.events.length > 0 && parsed.events.length <= 32);
-  const events = parsed.events.map((event, i) => normalizeEvent(event, data, i));
+  ensure(Array.isArray(parsed.events) && parsed.events.length > 0 && parsed.events.length <= 32, 'events array');
   const occasions = new Set();
-  for (const event of events) {
-    ensure(event.occasion <= occasions.size + 1);
-    occasions.add(event.occasion);
-  }
+  const events = parsed.events.map((event, i) => {
+    try {
+      const normalized = normalizeEvent(event, data, i);
+      ensure(normalized.occasion <= occasions.size + 1, 'occasion sequence');
+      occasions.add(normalized.occasion);
+      return normalized;
+    } catch (error) {
+      const field = error instanceof ExtractionFailure ? error.message : 'validation error';
+      throw new ExtractionFailure(`event ${i + 1}: ${field}`);
+    }
+  });
   const message = events.map(e => `${e.category} · ${e.date} ${e.time || 'time unknown'}`).join('\n');
   const result = {success:true, logId:data.logId, events, message, parserVersion:PARSER_VERSION,
     eventSchemaVersion:EVENT_SCHEMA_VERSION, model:MODEL_NAME, parsedAt:new Date().toISOString()};
-  ensure(JSON.stringify(result).length < 49000);
+  ensure(JSON.stringify(result).length < 49000, 'result too large');
   return result;
 }

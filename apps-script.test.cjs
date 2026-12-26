@@ -231,6 +231,27 @@ test('inference stays separate; invalid second event rejects the whole batch', (
   assert.equal(tables.Logs[1][16], 'processed_meat, dairy');
 });
 
+test('multi-event warnings identify the rejected field without revealing model data and retry safely', () => {
+  const {post, tables, context} = setup();
+  const warnings = [];
+  context.console = {warn: message => warnings.push(message)};
+  for (const [patch, field] of [
+    [{action:'private'}, 'action'], [{substance:null}, 'substance'], [{quantity:{value:5}}, 'quantity.unit'],
+    [{timePhrase:''}, 'timePhrase'], [{time:'25:00:00'}, 'time'], [{privateName:true}, 'unexpected field']
+  ]) {
+    const parsed = fixture('medication');
+    Object.assign(parsed.events[1], patch);
+    context.callGemini = () => parsed;
+    assert.equal(post(multi).status, 'parse_failed');
+    assert.equal(warnings.pop(), `Extraction failed: event 2: ${field}`);
+    assert.equal(tables.Logs.length, 1);
+  }
+  context.callGemini = () => fixture('medication');
+  assert.equal(post(multi).success, true);
+  assert.equal(tables.Submissions.length, 2);
+  assert.equal(tables.Logs.length, 3);
+});
+
 test('date-only dinner stays blank and medication actions remain separate', () => {
   const {post, tables, context} = setup();
   context.callGemini = () => fixture('dinner');
