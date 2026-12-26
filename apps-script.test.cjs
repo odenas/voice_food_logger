@@ -143,7 +143,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.0.0',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.0.1',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };
@@ -204,6 +204,14 @@ test('partial writes resume by event ID, not submission ID', () => {
   context.callGemini = () => { throw Error(); };
   assert.equal(post(multi).success, true);
   assert.deepEqual(tables.Logs.slice(1).map(r => r[7]), [1,2,3].map(i => multi.logId + ':e' + i));
+});
+
+test('composite dish prompt demonstrates distinct ingredients matching the sandwich fixture', () => {
+  const {context} = setup();
+  const prompt = context.extractionPrompt({...multi, rawText: 'I had a ham and cheese sandwich.'});
+  const example = prompt.match(/^Example food fields .*?: (\{.*\})\.$/m);
+  assert.ok(example);
+  assert.deepEqual(JSON.parse(example[1]).items, fixture('sandwich').events[0].items);
 });
 
 test('inference stays separate; invalid second event rejects the whole batch', () => {
