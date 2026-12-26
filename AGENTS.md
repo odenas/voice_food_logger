@@ -1,0 +1,3 @@
+Build and test from the project root with `./gradlew :app:assembleDebug :app:testDebugUnitTest`. On Apple Silicon with Homebrew OpenJDK, prefix the command with `JAVA_HOME=/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home` if the shell cannot locate Java.
+
+To enable submissions, set `SHEETS_WEBHOOK_URL` to the Apps Script web app deployment URL in an untracked root `webhook.properties` and rebuild. Without it the app builds but cannot submit. The URL is packaged in the APK; it is not authentication. Never commit deployment settings, credentials, spreadsheet exports or personal logs. Verify changes with synthetic data, not the live webhook.

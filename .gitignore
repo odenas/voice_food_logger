@@ -5,6 +5,11 @@ build/
 
 # Local configuration file (sdk path, etc)
 local.properties
+webhook.properties
+.clasprc.json
+.clasp.json
+.env
+.DS_Store
 
 # Log/OS Files
 *.log
