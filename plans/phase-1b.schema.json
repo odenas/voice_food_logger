@@ -45,7 +45,7 @@
         "precision": {"enum": ["second", "minute", "hour", "approximate", "part_of_day", "date_only", "unknown"]},
         "timePhrase": {"type": ["string", "null"], "maxLength": 2000},
         "quantity": {"$ref": "#/definitions/optionalQuantity"},
-        "items": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/ingredient"}},
+        "items": {"type": ["array", "null"], "items": {"$ref": "#/definitions/ingredient"}},
         "substance": {"type": ["string", "null"], "minLength": 1},
         "action": {"enum": ["taken", "skipped", "started", "stopped", "dose_changed", "unknown"]},
         "duration": {"$ref": "#/definitions/quantity"},

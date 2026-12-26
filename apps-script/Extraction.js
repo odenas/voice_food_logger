@@ -1,4 +1,4 @@
-const PARSER_VERSION = '2.0.2';
+const PARSER_VERSION = '2.0.3';
 const EVENT_SCHEMA_VERSION = 2;
 const SUBTYPES = {
   food: ['breakfast', 'lunch', 'dinner', 'snack', 'other'],
@@ -23,7 +23,7 @@ Allowed categories and subcategories: ${JSON.stringify(SUBTYPES)}. Use general n
 Reuse occasion for explicitly related events only. One meal is one food event. Separate drinks, substances, activities and distinct ratings into their own events. Share the governing time phrase, not unrelated times. Example: oatmeal, coffee and 4 g creatine together = three events, one occasion.
 Use timeSource explicit or relative. Optionally copy a verbatim timePhrase from speech; omit it if unclear. Resolve in the reference zone. Precision: second, minute, hour, approximate, part_of_day, date_only or unknown. Pad lesser units with zeros. Date-only, broad periods and unresolved AM/PM require null time; yesterday's dinner has no clock. Only when no time reference exists use timeSource default, precision second and the local reference date and time.
 Quantity is null unless stated, otherwise {"value":number,"unit":"original unit"} with optional approximate:true or scaleMax for explicit ratings (unit score). Never infer amounts, servings, doses, intensity or nutrition. Omit unknown optional fields.
-Food: items is an array of {name,source,quantity,groups}. Allowed groups: ${FOOD_GROUPS.join(', ')}. [] means unknown. Use source reported for stated ingredients. Infer only strongly implied generic ingredients, source inferred, quantity null. For a composite dish, keep the whole dish name in details and split the named ingredients into separate items in that same event. Never use the whole dish as the only item when components are named. Never count both the dish and its parts. If no ingredients are known, do not invent a recipe.
+Food: items is an array of {name,source,quantity,groups}. Allowed groups: ${FOOD_GROUPS.join(', ')}. [] means unknown. Use source reported for stated ingredients. Infer only strongly implied generic ingredients, source inferred, quantity null. For a composite dish, keep the whole dish name in details and split the named ingredients into separate items in that same event. Never use the whole dish as the only item when components are named. Never count both the dish and its parts. If only a meal is reported (e.g. "I had dinner yesterday"), omit items. Do not invent ingredients or treat that meal as skipped.
 Example food fields for "a ham and cheese sandwich": {"details":"Ham and cheese sandwich","items":[{"name":"ham","source":"reported","quantity":null,"groups":["processed_meat"]},{"name":"cheese","source":"reported","quantity":null,"groups":["dairy"]},{"name":"bread","source":"inferred","quantity":null,"groups":[]}]}.
 Do not guess grain type, portion or condiments. Exclusions and substitutions override examples: never add bread to a breadless or lettuce-wrapped sandwich. Never put inferred ingredients in details or tags. Do not infer meal type from time. For skipped meals use tags ["skipped"] without items.
 Medication and supplement require substance (reported name or null), subcategory named or unspecified and action (${ACTIONS.join(', ')}). Creatine is a supplement. Do not infer substances from 'my medications'. A skip is not intake. For dose changes keep both amounts in details and the new dose in quantity.
@@ -80,8 +80,11 @@ function normalizeEvent(event, data, index) {
     ensure(subcategory === 'named' ? nonempty(event.substance) : event.substance === null, 'substance');
     if (quantity) ensure(quantity.value > 0, 'quantity.value');
   } else ensure(event.action === undefined && event.substance === undefined, 'unexpected action or substance');
-  if (event.items !== undefined) {
-    ensure(category === 'food' && Array.isArray(event.items) && event.items.length && !(event.tags || []).includes('skipped'), 'items');
+  const emptyItems = category === 'food' && (event.items === null || (Array.isArray(event.items) && !event.items.length));
+  if (event.items !== undefined && !emptyItems) {
+    ensure(category === 'food', 'items on non-food event');
+    ensure(Array.isArray(event.items), 'items must be an array');
+    ensure(!(event.tags || []).includes('skipped'), 'items on skipped meal');
     for (const item of event.items) {
       fields(item, ['name','source','groups','quantity'], 'items');
       ensure(nonempty(item.name) && ['reported','inferred'].includes(item.source), 'item name or source');
@@ -91,6 +94,7 @@ function normalizeEvent(event, data, index) {
     }
   }
   const normalized = {...event, eventId: `${data.logId}:e${index + 1}`, occasionId: `${data.logId}:o${occasion}`};
+  if (emptyItems) delete normalized.items;
   if (!nonempty(event.timePhrase)) delete normalized.timePhrase;
   if (event.intensity !== undefined) ensure(category === 'exercise' && ['light','moderate','vigorous','unknown'].includes(event.intensity), 'intensity');
   if (event.duration !== undefined) {

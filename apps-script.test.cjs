@@ -143,7 +143,7 @@ test('a meal, coffee and creatine share one occasion and replay original provena
   assert.equal(new Set(tables.Logs.slice(1).map(row => row[7])).size, 3);
   assert.deepEqual(tables.Logs[3].slice(12,14), [4,'g']);
   const metadata = tables.Submissions[1].slice(6);
-  assert.deepEqual(metadata.slice(0,4), [3,'2.0.2',2,context.MODEL_NAME]);
+  assert.deepEqual(metadata.slice(0,4), [3,'2.0.3',2,context.MODEL_NAME]);
   assert.ok(Date.parse(metadata[4]));
   context.MODEL_NAME = 'changed';
   context.callGemini = () => { throw Error(); };
@@ -274,6 +274,36 @@ test('multi-event warnings identify the rejected field without revealing model d
   assert.equal(post(multi).success, true);
   assert.equal(tables.Submissions.length, 2);
   assert.equal(tables.Logs.length, 3);
+});
+
+test('a reported dinner with no ingredient list survives validation and replay', () => {
+  for (const items of [[], null, undefined]) {
+    const {post, context, tables} = setup();
+    const data = {...multi, rawText: 'I had dinner yesterday.'};
+    const parsed = fixture('dinner');
+    if (items !== undefined) parsed.events[0].items = items;
+    context.callGemini = () => parsed;
+    const result = post(data);
+    assert.equal(result.success, true);
+    assert.equal(result.events[0].items, undefined);
+    assert.deepEqual(tables.Logs[1].slice(0, 2), ['2026-01-01', '']);
+    assert.equal(tables.Logs[1][16], '');
+    assert.deepEqual(post(data), result);
+    assert.equal(tables.Logs.length, 2);
+  }
+});
+
+test('malformed lists and ingredients on skipped meals still fail before writes', () => {
+  const {post, context, tables} = setup();
+  for (const patch of [{items:'none'}, {items:[null]}, {items:[{}]},
+    {items:fixture('sandwich').events[0].items, tags:['skipped']},
+    {category:'general note', subcategory:'other', items:[]}]) {
+    const parsed = fixture('dinner');
+    Object.assign(parsed.events[0], patch);
+    context.callGemini = () => parsed;
+    assert.equal(post(multi).status, 'parse_failed');
+    assert.equal(tables.Logs.length, 1);
+  }
 });
 
 test('date-only dinner stays blank and medication actions remain separate', () => {
