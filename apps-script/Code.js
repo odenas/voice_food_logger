@@ -7,6 +7,8 @@ const SUB_HEADERS = ['Log ID', 'Logged At', 'Time Zone', 'Verbatim Text', 'Statu
   'Event Count', 'Parser Version', 'Event Schema Version', 'Model', 'Parsed At', 'Request Mode'];
 const CATEGORIES = ['food', 'exercise', 'mood status', 'physical status', 'weight', 'general note'];
 
+class ExtractionFailure extends Error {}
+
 function doPost(e) {
   let data;
   let legacy = false;
@@ -39,16 +41,23 @@ function doPost(e) {
     // 1. AI Extraction with Time Logic
     status = 'parse_failed';
     let event;
+    let stage = 'Gemini request';
     try {
       const parsed = callGemini(data.rawText, context, data.multi ? extractionPrompt(data) : null);
       if (data.multi) {
+        stage = 'invalid multi-event output';
         event = prepareEvents(parsed, data);
       } else {
-        if (!CATEGORIES.includes(parsed.category) || !nonempty(parsed.details)) throw Error();
+        stage = 'invalid category';
+        if (!parsed || !CATEGORIES.includes(parsed.category)) throw Error();
+        stage = 'invalid details';
+        if (!nonempty(parsed.details)) throw Error();
+        stage = 'invalid timestamp';
         calendarDay(parsed.timestamp);
         event = {category: parsed.category, details: parsed.details, timestamp: parsed.timestamp};
       }
     } catch (error) {
+      console.warn('Extraction failed: ' + (error instanceof ExtractionFailure ? error.message : stage));
       if (!legacy) {
         status = 'write_failed';
         return reply(locked(() => submission(book, data, null)), false);
@@ -197,7 +206,15 @@ function callGemini(text, contextTime, structuredPrompt) {
     payload: JSON.stringify({contents: [{parts: [{text: prompt}]}], generationConfig: {response_mime_type: 'application/json'}}),
     muteHttpExceptions: true
   });
-  if (response.getResponseCode() !== 200) throw Error();
-  var json = JSON.parse(response.getContentText());
-  return JSON.parse(json.candidates[0].content.parts[0].text);
+  const code = response.getResponseCode();
+  if (code !== 200) throw new ExtractionFailure(`HTTP ${code}`);
+  try {
+    const json = JSON.parse(response.getContentText());
+    const textPart = json?.candidates?.[0]?.content?.parts?.find(part => !part.thought && typeof part.text === 'string' && part.text.trim());
+    if (!textPart) throw new ExtractionFailure('missing candidate text');
+    return JSON.parse(textPart.text);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new ExtractionFailure('invalid JSON');
+    throw error;
+  }
 }

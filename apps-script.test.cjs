@@ -7,7 +7,7 @@ const request = { schemaVersion: 2, logId: '00000000-0000-4000-8000-000000000001
 const event = { category: 'food', details: 'apple', timestamp: '2026-01-01 23:15:00' };
 const headers = ['Date', 'Time', 'Day', 'Category', 'Details', 'Verbatim Text'];
 
-function setup() {
+function setup(mockGemini = true) {
   const tables = { Logs: [headers.slice()] };
   function sheet(name) {
     const rows = tables[name];
@@ -41,9 +41,28 @@ function setup() {
   for (const file of ['Extraction.js', 'Code.js']) {
     vm.runInContext(fs.readFileSync(`${__dirname}/apps-script/${file}`, 'utf8'), context);
   }
-  context.callGemini = () => event;
+  if (mockGemini) context.callGemini = () => event;
   return {tables, context, post: (data = request) => context.doPost({postData: {contents: JSON.stringify(data)}})};
 }
+
+test('parser diagnostics distinguish service and validation failures without logging data', () => {
+  const {post, context, tables} = setup(false);
+  const output = [];
+  context.console = {warn: message => output.push(message)};
+  const candidate = text => JSON.stringify({candidates: [{content: {parts: [{text}]}}]});
+  for (const [code, body] of [[429, 'private body'], [200, '{}'], [200, candidate('private text')],
+    [200, candidate(JSON.stringify({...event, category: 'unknown'}))], [200, candidate(JSON.stringify({...event, timestamp: 'invalid'}))]]) {
+    context.UrlFetchApp = {fetch: () => ({getResponseCode: () => code, getContentText: () => body})};
+    assert.equal(post().status, 'parse_failed');
+  }
+  assert.deepEqual(output, ['Extraction failed: HTTP 429', 'Extraction failed: missing candidate text',
+    'Extraction failed: invalid JSON', 'Extraction failed: invalid category', 'Extraction failed: invalid timestamp']);
+  assert.equal(tables.Submissions.length, 2);
+  context.UrlFetchApp = {fetch: () => ({getResponseCode: () => 200, getContentText: () => candidate(JSON.stringify(event))})};
+  assert.equal(post().success, true);
+  assert.equal(tables.Submissions.length, 2);
+  assert.equal(tables.Logs.length, 2);
+});
 
 test('legacy returns plain text and preserves the existing columns', () => {
   const {post, tables} = setup();
