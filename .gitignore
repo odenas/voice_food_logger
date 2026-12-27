@@ -6,6 +6,8 @@ build/
 # Local configuration file (sdk path, etc)
 local.properties
 webhook.properties
+/.staging/
+/evaluation/results/
 .clasprc.json
 .clasp.json
 .env
