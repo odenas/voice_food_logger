@@ -2,6 +2,10 @@
 
 The phone's job is to capture the user's words and confirm storage, not to approve an AI interpretation. Preserve the two-button workflow: record/stop, review and correct the draft, then save. No network call to Gemini is needed to confirm a new capture.
 
+## Release verification
+
+The deterministic staging checks passed for capture, processing, linked corrections and client compatibility. Production web app version 10 replaced version 9 at the same endpoint using revision `e40a5bf`. The owner verified the older client and formula linkage, enabled the five-minute worker, then confirmed that a transcript saved from the updated Pixel client appeared in `Logs` after background processing. The trigger runs against Apps Script Head, so rolling back the numbered web deployment alone does not roll back the worker. Model quality is evaluated separately from this release gate.
+
 ## Capture and review
 
 - Android sends the Phase 1A v2 envelope with `capabilities: ["captureOnly"]`, a stable UUID, the reviewed transcript, the original submission timestamp with offset and the phone time zone. Retrying unchanged input keeps the same ID. Editing the text after an uncertain save creates a new submission on save; check the sheet first.
