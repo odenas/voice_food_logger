@@ -17,7 +17,13 @@ function setup(mockGemini = true) {
       appendRow: row => rows.push(Array.from(row, value => typeof value === 'string' ? value.replace(/^'/, '') : value)),
       getRange(r, c, n = 1, width = 1) {
         return {
-          getValues: () => rows.slice(r - 1, r - 1 + n).map(row => Array.from({length: width}, (_, i) => row[c - 1 + i] ?? '')),
+          getFormulas: () => rows.slice(r - 1, r - 1 + n).map(row => [row[c - 1]?.startsWith('=') ? row[c - 1] : '']),
+          getValue() { return this.getValues()[0][0]; },
+          setValue(value) { this.setValues([[value]]); },
+          getValues: () => rows.slice(r - 1, r - 1 + n).map(row => Array.from({length: width}, (_, i) => {
+            const cell = row[c - 1 + i] ?? '';
+            return cell === linkedText ? tables.Submissions.find(sub => sub[0] === row[6])?.[3] ?? '' : cell;
+          })),
           setValues(values) { values.forEach((row, i) => row.forEach((v, j) => { rows[r - 1 + i][c - 1 + j] = v; })); },
           createTextFinder(id) {
             return { matchEntireCell() { return this; }, findNext() {
@@ -44,6 +50,24 @@ function setup(mockGemini = true) {
   if (mockGemini) context.callGemini = () => event;
   return {tables, context, post: (data = request) => context.doPost({postData: {contents: JSON.stringify(data)}})};
 }
+
+test('staging release checks run independently without model access or touching other pending rows', () => {
+  for (const suite of ['testCapture', 'testProcessing', 'testCompatibility', 'runStagingTests']) {
+    const {context, tables, post} = setup(false);
+    const {randomUUID} = require('node:crypto');
+    context.Utilities.getUuid = randomUUID;
+    let attempts = 0;
+    context.PropertiesService = {getScriptProperties() { attempts++; throw Error(); }};
+    context.UrlFetchApp = {fetch() { attempts++; throw Error(); }};
+    context.verifiedStagingBook_ = context.SpreadsheetApp.getActiveSpreadsheet;
+    context.ContentService.createTextOutput = text => ({setMimeType: () => ({getContent: () => text})});
+    post({...request, capabilities:['captureOnly']});
+    vm.runInContext(fs.readFileSync(`${__dirname}/staging/ReleaseChecks.js`, 'utf8'), context);
+    context[suite]();
+    assert.equal(attempts, 0);
+    assert.equal(tables.Submissions[1][4], 'pending');
+  }
+});
 
 function service(codes, output, headers = {}) {
   const env = setup(false);
@@ -218,6 +242,21 @@ const fixture = name => structuredClone(require(`./plans/examples/${name}.json`)
 
 const capture = {...multi, capabilities:['captureOnly'], rawText:'Lunch was tofu and barley soup'};
 const linkedText = '=IFNA(VLOOKUP(INDEX(G:G,ROW()),Submissions!A:D,4,FALSE),"")';
+
+test('fixture processing is scoped to one submission and cannot be selected by HTTP input', () => {
+  const {context, tables, post} = setup(false);
+  let calls = 0;
+  context.UrlFetchApp = {fetch() { calls++; throw Error(); }};
+  const other = {...capture, logId:capture.logId.replace(/1$/, '2')};
+  post(other);
+  post(capture);
+  context.processPendingWith_(() => fixture('dinner'), capture.logId);
+  assert.equal(tables.Submissions[1][4], 'pending');
+  assert.equal(tables.Submissions[2][4], 'processed');
+  assert.equal(calls, 0);
+  assert.equal(post({...request, logId:request.logId.replace(/1$/, '3'), extract:fixture('dinner')}).status, 'service_unavailable');
+  assert.equal(calls, 1);
+});
 
 test('capture acknowledges the flushed transcript without waiting for Gemini or Logs', () => {
   const {post, context, tables} = setup();

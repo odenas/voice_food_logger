@@ -16,6 +16,10 @@ class GeminiFailure extends ExtractionFailure {
 }
 
 function doPost(e) {
+  return handlePost_(e, callGemini);
+}
+
+function handlePost_(e, extract) {
   let data;
   let legacy = false;
   let status = 'invalid_request';
@@ -53,7 +57,7 @@ function doPost(e) {
     let event;
     let stage = 'Gemini request';
     try {
-      const parsed = callGemini(data.rawText, context, data.multi ? extractionPrompt(data) : null);
+      const parsed = extract(data.rawText, context, data.multi ? extractionPrompt(data) : null);
       if (data.multi) {
         stage = 'invalid multi-event output';
         event = prepareEvents(parsed, data);
@@ -151,6 +155,10 @@ function storeTranscript(book, data) {
 }
 
 function processPendingSubmissions() {
+  processPendingWith_(callGemini);
+}
+
+function processPendingWith_(extract, onlyLogId) {
   const worker = LockService.getUserLock();
   if (!worker.tryLock(1)) return;
   try {
@@ -165,6 +173,7 @@ function processPendingSubmissions() {
     for (let i = 0; i < count && attempted < 5 && Date.now() < deadline; i++) {
       if (modes[i][0] !== 'captureOnly' || !['pending','prepared'].includes(states[i][0])) continue;
       const [logId, loggedAt, timeZone, rawText, state] = sheet.getRange(i+2, 1, 1, 5).getValues()[0];
+      if (onlyLogId && logId !== onlyLogId) continue;
       const data = {logId, loggedAt, timeZone, rawText, multi:true, mode:'captureOnly'};
       attempted++;
       try {
@@ -178,7 +187,7 @@ function processPendingSubmissions() {
         try {
           if (typeof rawText !== 'string' || !rawText.trim() || rawText.length > 8000) throw Error();
           const reference = Utilities.formatDate(new Date(loggedAt), timeZone, 'yyyy-MM-dd HH:mm:ss EEEE') + ' ' + timeZone;
-          result = prepareEvents(callGemini(rawText, reference, extractionPrompt(data)), data);
+          result = prepareEvents(extract(rawText, reference, extractionPrompt(data)), data);
         } catch (error) {
           result = null;
           reason = error instanceof GeminiFailure ? error.status : 'parse_failed';
