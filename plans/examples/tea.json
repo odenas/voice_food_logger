@@ -1,0 +1,9 @@
+{
+  "events": [
+    {
+      "occasion": 1, "category": "beverage", "subcategory": "tea", "details": "Had tea",
+      "date": "2026-01-02", "time": "09:30:00", "timeSource": "explicit", "precision": "minute",
+      "timePhrase": "9:30 AM", "quantity": null
+    }
+  ]
+}

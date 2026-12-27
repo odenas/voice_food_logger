@@ -1,0 +1,10 @@
+{
+  "events": [
+    {
+      "occasion": 1, "category": "sleep", "subcategory": "night", "details": "Sleep was good",
+      "date": "2026-01-02", "time": "08:00:00", "timeSource": "explicit", "precision": "hour",
+      "timePhrase": "midnight to 8 AM", "quantity": null,
+      "bedtime": "2026-01-02T00:00:00-08:00", "wakeTime": "2026-01-02T08:00:00-08:00"
+    }
+  ]
+}

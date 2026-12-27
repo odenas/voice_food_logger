@@ -14,9 +14,9 @@
       "quantity": null
     },
     {
-      "occasion": 1, "category": "supplement", "subcategory": "named", "details": "Took 4 g of creatine",
-      "date": "2026-01-02", "time": "08:00:00", "timeSource": "explicit", "precision": "hour", "timePhrase": "8 AM",
-      "substance": "creatine", "action": "taken", "quantity": {"value": 4, "unit": "g"}
+      "occasion": 2, "category": "exercise", "subcategory": "walking", "details": "Went for a walk",
+      "date": "2026-01-02", "time": "14:00:00", "timeSource": "default", "precision": "second",
+      "quantity": null
     }
   ]
 }

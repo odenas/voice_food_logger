@@ -42,7 +42,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.serialization.json.Json
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,19 +76,13 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var pending by rememberSaveable { mutableStateOf<String?>(null) }
-    var transcript by remember {
-        val text = pending?.let { Json.decodeFromString<LogRequest>(it).rawText }.orEmpty()
-        mutableStateOf(Transcript(completed = text))
-    }
+    var transcript by rememberSaveable(
+        stateSaver = listSaver<Transcript, String>(save = { it.save() }, restore = { Transcript.restore(it) })
+    ) { mutableStateOf(Transcript()) }
     var confirmation by rememberSaveable { mutableStateOf("") }
-    var isSending by remember { mutableStateOf(false) }
+    val isSending = transcript.sending
     val isRecordingActive = transcript.recording
-    val fullDisplay = transcript.text.ifEmpty {
-        if (isRecordingActive) "Listening..." else "Tap the mic and speak..."
-    }
-
-    val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
+    var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     val speechIntent = remember {
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -100,50 +95,56 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
         }
     }
 
-    val recognitionListener = remember {
-        object : RecognitionListener {
+    fun releaseRecognizer() {
+        val previous = activeRecognizer
+        activeRecognizer = null
+        previous?.destroy()
+    }
+
+    fun startRecording() {
+        if (!transcript.editable || isSending) return
+        releaseRecognizer()
+        confirmation = ""
+        transcript = transcript.start()
+        val speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        activeRecognizer = speechRecognizer
+        speechRecognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) {
+                if (activeRecognizer !== speechRecognizer) return
                 transcript = transcript.finishPhrase("")
-                if (!transcript.recording) return
+                if (!transcript.recording) return releaseRecognizer()
                 if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
                     speechRecognizer.startListening(speechIntent)
                 } else {
+                    releaseRecognizer()
                     transcript = transcript.copy(recording = false)
                     Toast.makeText(context, "Recognition error: $error", Toast.LENGTH_SHORT).show()
                 }
             }
             override fun onResults(results: Bundle?) {
+                if (activeRecognizer !== speechRecognizer) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 transcript = transcript.finishPhrase(matches?.firstOrNull().orEmpty())
-                if (transcript.recording) {
-                    speechRecognizer.startListening(speechIntent)
-                }
+                if (transcript.recording) speechRecognizer.startListening(speechIntent)
+                else releaseRecognizer()
             }
             override fun onPartialResults(partialResults: Bundle?) {
+                if (activeRecognizer !== speechRecognizer) return
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 transcript = transcript.partial(matches?.firstOrNull().orEmpty())
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
-        }
+        })
+        speechRecognizer.startListening(speechIntent)
     }
 
     DisposableEffect(Unit) {
-        speechRecognizer.setRecognitionListener(recognitionListener)
-        onDispose {
-            speechRecognizer.destroy()
-        }
-    }
-
-    fun startRecording() {
-        confirmation = ""
-        pending = null
-        transcript = Transcript(recording = true)
-        speechRecognizer.startListening(speechIntent)
+        onDispose { releaseRecognizer() }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -157,14 +158,36 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Text(
-                text = confirmation.ifEmpty { fullDisplay },
-                style = if (confirmation.isEmpty()) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(bottom = 32.dp).heightIn(max = 180.dp).verticalScroll(rememberScrollState())
+            if (confirmation.isNotEmpty()) {
+                Text(confirmation, modifier = Modifier.padding(bottom = 16.dp))
+            }
+            if (transcript.pending != null && !isSending) {
+                Text(
+                    "The previous save may have succeeded. Retry unchanged to reuse its ID. " +
+                        "Saving changed text creates a new entry and may duplicate it. Check the spreadsheet first.",
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
+            }
+            OutlinedTextField(
+                value = transcript.text,
+                onValueChange = { value ->
+                    if (transcript.editable) {
+                        releaseRecognizer()
+                        confirmation = ""
+                        transcript = transcript.edit(value)
+                    }
+                },
+                readOnly = !transcript.editable,
+                label = { Text("Transcript") },
+                isError = transcript.tooLong,
+                supportingText = { Text("${transcript.text.length} / ${Transcript.MAX_LENGTH} characters") },
+                placeholder = { Text(if (isRecordingActive) "Listening..." else "Tap the mic or type...") },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp).heightIn(max = 180.dp)
             )
 
             if (isRecordingActive) {
@@ -175,7 +198,7 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
                 onClick = {
                     if (isRecordingActive) {
                         transcript = transcript.stop()
-                        speechRecognizer.stopListening()
+                        activeRecognizer?.stopListening()
                     } else {
                         val permissionCheck = ContextCompat.checkSelfPermission(
                             context,
@@ -203,27 +226,24 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
 
             Button(
                 onClick = {
-                    isSending = true
-                    transcript = transcript.finishPhrase("")
-                    val request = pending?.let { Json.decodeFromString<LogRequest>(it) }
-                        ?: LogRequest.create(transcript.text).also { pending = it.encode() }
+                    if (!transcript.canLog) return@Button
+                    releaseRecognizer()
+                    transcript = transcript.prepare()
+                    val request = checkNotNull(transcript.pending)
                     sheetsService.logText(request) { success, message ->
                         scope.launch {
-                            isSending = false
+                            if (!transcript.sending || transcript.pending != request) return@launch
                             if (success && '\n' in message) {
                                 confirmation = "Logged:\n$message"
                             } else {
                                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                             }
-                            if (success) {
-                                pending = null
-                                transcript = Transcript()
-                            }
+                            transcript = transcript.resolve(request, success)
                         }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = transcript.canLog && !isSending
+                enabled = transcript.canLog
             ) {
                 if (isSending) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp))
@@ -231,7 +251,7 @@ fun VoiceLoggerScreen(sheetsService: SheetsService) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
                 }
                 Spacer(Modifier.size(8.dp))
-                Text("Log to Spreadsheet")
+                Text(if (transcript.retry && !isSending) "Retry save" else "Save transcript")
             }
         }
     }

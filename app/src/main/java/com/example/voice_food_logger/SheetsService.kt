@@ -3,6 +3,7 @@ package com.example.voice_food_logger
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -35,7 +36,13 @@ private data class LoggedEvent(
 )
 
 @Serializable
-private data class LogResponse(val success: Boolean, val logId: String, val message: String, val events: List<LoggedEvent>)
+private data class LogResponse(
+    val success: JsonPrimitive,
+    val logId: String,
+    val message: String,
+    val events: List<LoggedEvent>,
+    val status: String? = null
+)
 
 @Serializable
 data class LogRequest(
@@ -48,7 +55,7 @@ data class LogRequest(
 ) {
     companion object {
         fun create(text: String, now: ZonedDateTime = ZonedDateTime.now()) = LogRequest(
-            text, UUID.randomUUID().toString(), now.withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), now.zone.id, 2, listOf("multiEvent")
+            text, UUID.randomUUID().toString(), now.withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), now.zone.id, 2, listOf("captureOnly")
         )
     }
 
@@ -62,8 +69,13 @@ data class LogRequest(
             return unconfirmed
         }
         if (response.logId != logId || response.message.isBlank()) return unconfirmed
-        if (!response.success) return false to response.message
-        if (response.events.isEmpty()) return unconfirmed
+        if (response.success == JsonPrimitive(false)) return false to response.message
+        if (response.success != JsonPrimitive(true)) return unconfirmed
+        if (response.status == "stored") {
+            if ("captureOnly" !in capabilities || response.events.isNotEmpty()) return unconfirmed
+            return true to response.message
+        }
+        if (response.status != null || response.events.isEmpty()) return unconfirmed
         try {
             response.events.forEachIndexed { index, event ->
                 if (event.category.isBlank() || event.details.isBlank()) return unconfirmed

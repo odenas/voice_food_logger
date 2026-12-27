@@ -1,5 +1,4 @@
 var MODEL_NAME = "gemini-3.5-flash-lite"; // Note: Use the exact name found in your list
-var GEMINI_API_KEY = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
 const LOG_HEADERS = ['Date', 'Time', 'Day', 'Category', 'Details', 'Verbatim Text', 'Log ID', 'Event ID',
   'Occasion ID', 'Logged At', 'Time Zone', 'Subcategory', 'Value', 'Unit', 'Duration Min', 'Intensity',
   'Tags', 'Time Source', 'Time Precision', 'Attributes', 'Corrected'];
@@ -24,7 +23,10 @@ function doPost(e) {
     data = JSON.parse(e.postData.contents);
     legacy = data.schemaVersion === undefined;
     if (data.capabilities !== undefined && !Array.isArray(data.capabilities)) throw Error();
+    const captureOnly = !legacy && (data.capabilities || []).includes('captureOnly');
     data.multi = !legacy && (data.capabilities || []).includes('multiEvent');
+    if (captureOnly && data.multi) throw Error();
+    data.mode = captureOnly ? 'captureOnly' : data.multi ? 'multiEvent' : 'single';
     if (typeof data.rawText !== 'string' || !data.rawText.trim() || data.rawText.length > 8000) throw Error();
     // Get current time context for the AI
     let reference = new Date();
@@ -38,9 +40,10 @@ function doPost(e) {
       zone = data.timeZone;
       if (!Number.isFinite(reference.getTime()) || Utilities.formatDate(reference, zone, 'yyyy-MM-dd HH:mm:ss') !== data.loggedAt.slice(0, 19).replace('T', ' ')) throw Error();
     }
-    const context = Utilities.formatDate(reference, zone, 'yyyy-MM-dd HH:mm:ss EEEE') + ' ' + zone;
     status = 'write_failed';
     const book = SpreadsheetApp.getActiveSpreadsheet();
+    if (captureOnly) return reply(locked(() => storeTranscript(book, data)), false);
+    const context = Utilities.formatDate(reference, zone, 'yyyy-MM-dd HH:mm:ss EEEE') + ' ' + zone;
     if (!legacy) {
       const saved = locked(() => submission(book, data));
       if (saved) return reply(saved, false);
@@ -131,11 +134,71 @@ function findId(sheet, column, id) {
   return match && match.getRow();
 }
 
+function storeTranscript(book, data) {
+  const sheet = table(book, 'Submissions', SUB_HEADERS);
+  const row = findId(sheet, 1, data.logId);
+  if (row) {
+    const [, loggedAt, zone, text] = sheet.getRange(row, 1, 1, 4).getValues()[0];
+    const mode = sheet.getRange(row, 12).getValues()[0][0];
+    if (mode !== 'captureOnly' || loggedAt !== data.loggedAt || zone !== data.timeZone || text !== data.rawText) {
+      return failure(data.logId, 'conflict');
+    }
+  } else {
+    sheet.appendRow([data.logId, "'" + data.loggedAt, data.timeZone, "'" + data.rawText,
+      'pending', '', '', '', '', '', '', 'captureOnly']);
+  }
+  return {success:true, logId:data.logId, status:'stored', message:'Transcript saved.', events:[]};
+}
+
+function processPendingSubmissions() {
+  const worker = LockService.getUserLock();
+  if (!worker.tryLock(1)) return;
+  try {
+    const book = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = book.getSheetByName('Submissions');
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const count = sheet.getLastRow() - 1;
+    const states = sheet.getRange(2, 5, count, 1).getValues();
+    const modes = sheet.getRange(2, 12, count, 1).getValues();
+    const deadline = Date.now() + 240000;
+    let attempted = 0;
+    for (let i = 0; i < count && attempted < 5 && Date.now() < deadline; i++) {
+      if (modes[i][0] !== 'captureOnly' || !['pending','prepared'].includes(states[i][0])) continue;
+      const [logId, loggedAt, timeZone, rawText, state] = sheet.getRange(i+2, 1, 1, 5).getValues()[0];
+      const data = {logId, loggedAt, timeZone, rawText, multi:true, mode:'captureOnly'};
+      attempted++;
+      try {
+        if (state === 'prepared') {
+          locked(() => submission(book, data));
+          continue;
+        }
+        if (state !== 'pending') continue;
+        let result;
+        let reason;
+        try {
+          if (typeof rawText !== 'string' || !rawText.trim() || rawText.length > 8000) throw Error();
+          const reference = Utilities.formatDate(new Date(loggedAt), timeZone, 'yyyy-MM-dd HH:mm:ss EEEE') + ' ' + timeZone;
+          result = prepareEvents(callGemini(rawText, reference, extractionPrompt(data)), data);
+        } catch (error) {
+          result = null;
+          reason = error instanceof GeminiFailure ? error.status : 'parse_failed';
+          console.warn('Background extraction failed: ' + (error instanceof ExtractionFailure ? error.message : reason));
+        }
+        locked(() => submission(book, data, result, reason));
+      } catch (error) {
+        console.warn('Background write incomplete; pending or prepared submission retained.');
+      }
+    }
+  } finally {
+    worker.releaseLock();
+  }
+}
+
 function submission(book, data, event, reason) {
   const sheet = table(book, 'Submissions', SUB_HEADERS);
   const id = data.logId;
   const row = findId(sheet, 1, id);
-  const mode = data.multi ? 'multiEvent' : 'single';
+  const mode = data.mode;
   if (!row) {
     if (event !== undefined) throw Error();
     sheet.appendRow([id, "'" + data.loggedAt, data.timeZone, "'" + data.rawText, 'pending', '', '', '', '', '', '', mode]);
@@ -176,11 +239,13 @@ function calendarDay(timestamp) {
 }
 
 // 4. Log to Sheet
+const VERBATIM_LOOKUP = '=IFNA(VLOOKUP(INDEX(G:G,ROW()),Submissions!A:D,4,FALSE),"")';
+
 function appendEvent(book, text, id, event) {
   const sheet = table(book, 'Logs', LOG_HEADERS);
   const [date, time] = event.timestamp.split(' ');
   if (!id || !findId(sheet, 7, id)) {
-    sheet.appendRow([date, time, calendarDay(event.timestamp), event.category, "'" + event.details, "'" + text, id]);
+    sheet.appendRow([date, time, calendarDay(event.timestamp), event.category, "'" + event.details, id ? VERBATIM_LOOKUP : "'" + text, id]);
   }
   return {success: true, logId: id, message: `Logged as ${event.category} at ${time}`, events: [event]};
 }
@@ -194,7 +259,7 @@ function appendStructured(book, data, result) {
     const groups = (event.items || []).filter(item => item.source === 'reported').flatMap(item => item.groups);
     const labels = [...new Set([...tags.filter(tag => !FOOD_GROUPS.includes(tag)), ...groups])].join(', ');
     const day = calendarDay(date + ' ' + (time || '00:00:00'));
-    sheet.appendRow([date, time || '', day, category, "'" + details, "'" + data.rawText, data.logId,
+    sheet.appendRow([date, time || '', day, category, "'" + details, VERBATIM_LOOKUP, data.logId,
       eventId, occasionId, "'" + data.loggedAt, data.timeZone, subcategory, quantity ? quantity.value : '',
       quantity ? "'" + quantity.unit : '', durationMin || '', intensity || '', labels ? "'" + labels : '',
       timeSource, precision, JSON.stringify({...attributes, quantity}), false]);
@@ -211,6 +276,8 @@ function retryAfterMs(headers) {
 }
 
 function fetchGemini(url, payload) {
+  const GEMINI_API_KEY = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  if (!GEMINI_API_KEY) throw new GeminiFailure('missing configuration');
   const deadline = Date.now() + 30000;
   let lastFailure = 'retry budget exhausted';
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -238,7 +305,6 @@ function fetchGemini(url, payload) {
 }
 
 function callGemini(text, contextTime, structuredPrompt) {
-  if (!GEMINI_API_KEY) throw new GeminiFailure('missing configuration');
   const api = structuredPrompt ? 'v1beta' : 'v1';
   const url = `https://generativelanguage.googleapis.com/${api}/models/${MODEL_NAME}:generateContent`;
   var prompt = structuredPrompt || "Current System Time: " + contextTime + "\n" +

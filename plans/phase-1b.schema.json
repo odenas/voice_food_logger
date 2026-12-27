@@ -36,7 +36,7 @@
       "required": ["occasion", "category", "subcategory", "details", "date", "time", "timeSource", "precision", "quantity"],
       "properties": {
         "occasion": {"type": "integer", "minimum": 1},
-        "category": {"enum": ["food", "beverage", "supplement", "medication", "exercise", "sleep", "mood status", "physical status", "weight", "general note"]},
+        "category": {"enum": ["food", "beverage", "exercise", "sleep", "mood status", "physical status", "weight", "general note"]},
         "subcategory": {"$ref": "#/definitions/text"},
         "details": {"$ref": "#/definitions/text"},
         "date": {"$ref": "#/definitions/date"},
@@ -46,8 +46,6 @@
         "timePhrase": {"type": ["string", "null"], "maxLength": 2000},
         "quantity": {"$ref": "#/definitions/optionalQuantity"},
         "items": {"type": ["array", "null"], "items": {"$ref": "#/definitions/ingredient"}},
-        "substance": {"type": ["string", "null"], "minLength": 1},
-        "action": {"enum": ["taken", "skipped", "started", "stopped", "dose_changed", "unknown"]},
         "duration": {"$ref": "#/definitions/quantity"},
         "intensity": {"enum": ["light", "moderate", "vigorous", "unknown"]},
         "bedtime": {"type": "string", "format": "date-time"},
@@ -57,7 +55,14 @@
       "allOf": [
         {"if": {"properties": {"precision": {"enum": ["date_only", "part_of_day", "unknown"]}}}, "then": {"properties": {"time": {"type": "null"}}}, "else": {"properties": {"time": {"$ref": "#/definitions/clock"}}}},
         {"if": {"properties": {"timeSource": {"const": "default"}}}, "then": {"properties": {"precision": {"const": "second"}}}},
-        {"if": {"properties": {"category": {"enum": ["supplement", "medication"]}}}, "then": {"required": ["substance", "action"], "properties": {"subcategory": {"enum": ["named", "unspecified"]}}}, "else": {"not": {"anyOf": [{"required": ["substance"]}, {"required": ["action"]}]}}},
+        {
+          "if": {"required": ["tags"], "properties": {"tags": {"contains": {"const": "non_meal"}}}},
+          "then": {"properties": {
+            "category": {"const": "food"}, "subcategory": {"const": "other"}, "quantity": {"type": "null"},
+            "items": {"items": {"properties": {"source": {"const": "reported"}, "groups": {"maxItems": 0}}}}
+          }}
+        },
+        {"if": {"required": ["tags"], "properties": {"tags": {"contains": {"const": "skipped"}}}}, "then": {"properties": {"items": {"maxItems": 0}}}},
         {"if": {"properties": {"category": {"const": "food"}}}, "then": {"properties": {"subcategory": {"enum": ["breakfast", "lunch", "dinner", "snack", "other"]}}}, "else": {"not": {"required": ["items"]}}},
         {"if": {"properties": {"category": {"const": "beverage"}}}, "then": {"properties": {"subcategory": {"enum": ["water", "coffee", "tea", "alcohol", "sugary_drink", "other"]}}}},
         {"if": {"properties": {"category": {"const": "exercise"}}}, "then": {"properties": {"subcategory": {"enum": ["walking", "running", "cycling", "swimming", "strength", "mobility", "sport", "other"]}}}},
